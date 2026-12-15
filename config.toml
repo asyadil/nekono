@@ -1,0 +1,25 @@
+# Neko Piano configuration. Default values from the specification are shown.
+
+[prepare]
+sr = 44100
+cand_delta = 0.03
+threshold = 0.20
+preroll_ms = 10
+min_slice_ms = 80
+tail_db = 45
+tail_floor_db = -60
+long_ms = 350
+long_k = 2.0
+
+[play]
+chord_window = 0.040
+fade_in_ms = 3
+xfade_ms = 12
+release_ms = 120
+tail_fade_ms = 30
+min_hold_ms = 120
+policy = "cut"
+max_voices = 8
+blocksize = 256
+master_gain = 0.8
+loop = false
