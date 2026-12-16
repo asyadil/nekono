@@ -1,4 +1,5 @@
 import type { PrepareParams } from "./config";
+import { detectPianoRegion } from "./detect";
 import { fft } from "./fft";
 import type { Candidate } from "./slicing";
 
@@ -213,7 +214,7 @@ function trimSilence(left: Float32Array, right: Float32Array): { start: number; 
   let first = -1;
   let last = -1;
   for (let t = 0; t < nFrames; t++) {
-    if (20 * Math.log10(rms[t] + 1e-12) > refDb) {
+    if (20 * Math.log10(rms[t] + 1e-12) > refDb + 1e-12) {
       if (first < 0) first = t;
       last = t;
     }
@@ -224,7 +225,7 @@ function trimSilence(left: Float32Array, right: Float32Array): { start: number; 
   return { start, end: Math.max(start, end) };
 }
 
-/** Trim, normalize to -1 dBFS, and detect onset candidates from stereo audio at `sr`. */
+/** Trim silence and non-piano intro/outro, reject non-piano audio, normalize, detect onsets. */
 export function analyzeStereo(
   left: Float32Array,
   right: Float32Array,
@@ -243,13 +244,22 @@ export function analyzeStereo(
 
   const { start, end } = trimSilence(left, right);
   if (end <= start) throw new Error("audio hening; tidak ada nada untuk dianalisis");
-  const n = end - start;
+
+  const trimmedMono = new Float32Array(end - start);
+  for (let i = 0; i < trimmedMono.length; i++) trimmedMono[i] = (left[start + i] + right[start + i]) * 0.5;
+  const region = detectPianoRegion(trimmedMono, sr);
+  if (!region.ok) {
+    throw new Error("audio ini sepertinya bukan piano; analisis dibatalkan");
+  }
+  const from = start + region.start;
+  const to = start + region.end;
+  const n = to - from;
   const outL = new Float32Array(n);
   const outR = new Float32Array(n);
   let peak = 0;
   for (let i = 0; i < n; i++) {
-    const l = left[start + i];
-    const r = right[start + i];
+    const l = left[from + i];
+    const r = right[from + i];
     outL[i] = l;
     outR[i] = r;
     const a = Math.max(Math.abs(l), Math.abs(r));
