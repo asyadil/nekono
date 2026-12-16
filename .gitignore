@@ -6,3 +6,10 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+
+# web / PWA
+web/node_modules/
+web/dist/
+web/src-tauri/target/
+web/src-tauri/gen/
+web/src-tauri/gen/android/app/build/
