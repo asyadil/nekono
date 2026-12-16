@@ -289,6 +289,7 @@ async function fetchFromLocalHelper(
   videoId: string,
   onProgress?: (message: string, fraction: number | null) => void,
 ): Promise<YouTubeAudio | null> {
+  onProgress?.("Menghubungi helper lokal (izinkan bila browser bertanya)…", null);
   if (!(await helperAvailable())) return null;
   onProgress?.("Mengambil audio lewat helper lokal…", null);
   const res = await helperFetch(`${LOCAL_HELPER}/api/youtube`, {
@@ -326,7 +327,142 @@ async function fetchFromLocalHelper(
   };
 }
 
-/** Full flow: link -> player info -> audio bytes. */
+// ---------------------------------------------------------------------------
+// Permission popup (shown once per browser, remembered in localStorage)
+// ---------------------------------------------------------------------------
+
+const YT_SOURCE_KEY = "nekono.yt.source";
+type YtSource = "helper" | "browser";
+
+function isMobileDevice(): boolean {
+  const ua = navigator.userAgent || "";
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+}
+
+function loadYtSource(): YtSource | null {
+  try {
+    const value = localStorage.getItem(YT_SOURCE_KEY);
+    return value === "helper" || value === "browser" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveYtSource(source: YtSource): void {
+  try {
+    localStorage.setItem(YT_SOURCE_KEY, source);
+  } catch {
+    // storage can be blocked; the choice still applies to this fetch
+  }
+}
+
+function clearYtSource(): void {
+  try {
+    localStorage.removeItem(YT_SOURCE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/** Small row under the YouTube status that shows the saved source and lets the user change it. */
+function renderPermRow(): void {
+  const status = document.getElementById("yt-status");
+  if (!status) return;
+  let row = document.getElementById("yt-perm");
+  if (!row) {
+    row = document.createElement("p");
+    row.id = "yt-perm";
+    row.className = "yt-perm";
+    status.insertAdjacentElement("afterend", row);
+  }
+  const saved = loadYtSource();
+  row.style.display = saved ? "" : "none";
+  row.innerHTML = saved
+    ? `<span>Sumber: ${saved === "helper" ? "helper lokal" : "mode browser (proksi cors.dev)"}</span><button type="button" class="btn btn-ghost btn-sm" id="yt-perm-reset">Ubah izin</button>`
+    : "";
+  row.querySelector<HTMLButtonElement>("#yt-perm-reset")?.addEventListener("click", () => {
+    clearYtSource();
+    renderPermRow();
+    const st = document.getElementById("yt-status");
+    if (st) {
+      st.className = "yt-status";
+      st.textContent = "Izin diatur ulang. Klik Ambil dari YouTube untuk memilih lagi.";
+    }
+  });
+}
+
+/** Ask for permission / explain where the audio comes from. */
+function askYouTubeSource(mobile: boolean): Promise<YtSource | null> {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    backdrop.innerHTML = mobile
+      ? `
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="perm-title">
+        <h2 id="perm-title">Ambil audio dari YouTube</h2>
+        <p class="sub">Di ponsel, audio diambil langsung oleh browser.</p>
+        <div class="perm-copy">
+          <p>Nekono memakai API internal YouTube untuk mengambil info video, lalu mengunduh audionya lewat proksi publik <strong>cors.dev</strong>. Artinya link video dan audio lewat server pihak ketiga.</p>
+          <p>Helper lokal yang bisa memakai akun YouTube yang login hanya berjalan di komputer, bukan di ponsel.</p>
+          <p>Klik <strong>Lanjutkan</strong> untuk memberi izin dan mulai mengambil audio.</p>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="perm-cancel">Batal</button>
+          <button type="button" class="btn btn-primary" id="perm-continue">Lanjutkan</button>
+        </div>
+      </div>`
+      : `
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="perm-title">
+        <h2 id="perm-title">Izinkan helper lokal?</h2>
+        <p class="sub">Nekono bisa memakai helper di komputer ini agar pengambilan audio YouTube lebih lancar.</p>
+        <div class="perm-copy">
+          <p><strong>Dengan helper lokal</strong> (<code>nekono serve</code>): audio diambil helper di latar belakang, bisa memakai akun YouTube yang sedang login di browser, dan <strong>tidak membuka tab baru</strong>.</p>
+          <p>Saat pertama kali dipakai, browser mungkin menampilkan izin <strong>Local Network Access</strong> (akses ke perangkat di jaringan lokal). Pilih <strong>Izinkan</strong> agar Nekono bisa terhubung ke helper di <code>127.0.0.1</code>.</p>
+          <p><strong>Tanpa helper</strong>: audio diambil di browser lewat API internal YouTube + proksi publik <strong>cors.dev</strong>, jadi link video dan audio lewat pihak ketiga.</p>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="perm-cancel">Batal</button>
+          <button type="button" class="btn" id="perm-browser">Tanpa helper</button>
+          <button type="button" class="btn btn-primary" id="perm-helper">Izinkan helper</button>
+        </div>
+      </div>`;
+    document.body.appendChild(backdrop);
+    const done = (choice: YtSource | null) => {
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+      resolve(choice);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") done(null);
+    };
+    document.addEventListener("keydown", onKey);
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) done(null);
+    });
+    backdrop.querySelector<HTMLButtonElement>("#perm-cancel")!.addEventListener("click", () => done(null));
+    if (mobile) {
+      backdrop.querySelector<HTMLButtonElement>("#perm-continue")!.addEventListener("click", () => done("browser"));
+    } else {
+      backdrop.querySelector<HTMLButtonElement>("#perm-browser")!.addEventListener("click", () => done("browser"));
+      backdrop.querySelector<HTMLButtonElement>("#perm-helper")!.addEventListener("click", () => done("helper"));
+    }
+  });
+}
+
+async function resolveYtSource(explicit?: boolean): Promise<YtSource> {
+  if (explicit === false) return "browser";
+  if (explicit === true) return "helper";
+  const mobile = isMobileDevice();
+  const saved = loadYtSource();
+  if (saved) return mobile && saved === "helper" ? "browser" : saved;
+  const choice = await askYouTubeSource(mobile);
+  if (!choice) throw new Error("Dibatalkan.");
+  saveYtSource(choice);
+  renderPermRow();
+  return choice;
+}
+
+/** Full flow: link -> permission popup -> player info -> audio bytes. */
 export async function fetchYouTubeAudio(
   link: string,
   onProgress?: (message: string, fraction: number | null) => void,
@@ -334,9 +470,12 @@ export async function fetchYouTubeAudio(
 ): Promise<YouTubeAudio> {
   const videoId = parseYouTubeId(link);
   if (!videoId) throw new Error("link YouTube tidak valid");
-  if (options.useHelper !== false) {
+  const source = await resolveYtSource(options.useHelper);
+  if (source === "helper") {
     const local = await fetchFromLocalHelper(videoId, onProgress);
     if (local) return local;
+    clearYtSource();
+    renderPermRow();
     onProgress?.("Helper lokal tidak bisa dihubungi (belum aktif atau diblokir browser), memakai mode browser…", null);
   }
   onProgress?.("Mengambil info video…", null);
