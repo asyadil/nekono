@@ -1,1 +1,7 @@
-PLACEHOLDER
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for the Neko Piano window",
+  "windows": ["main"],
+  "permissions": ["core:default", "fetch-youtube-audio"]
+}
