@@ -1,0 +1,19 @@
+{
+  "name": "Neko Piano",
+  "short_name": "Neko",
+  "description": "Setiap tombol keyboard memutar slice piano berikutnya.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#15131a",
+  "theme_color": "#15131a",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
