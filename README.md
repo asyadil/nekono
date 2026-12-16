@@ -11,17 +11,19 @@ Semua pemrosesan audio berjalan offline. Pemutaran berjalan lokal di Linux dan m
 - `play`: putar slice berikutnya dengan tombol keyboard apa pun; tersedia mode live dan mode offline deterministik untuk menulis WAV.
 - Tombol kontrol: ScrollLock (jeda trigger), Home (kembali ke slice pertama), PageUp/PageDown (mundur/maju satu slice), End (keluar).
 - Fade in, crossfade, dan release yang halus; suara panjang (`long`) dapat ditahan dan memudar setelah tombol dilepas.
+- Deteksi piano otomatis: intro dan outro yang bukan piano dipotong, lalu audio yang bukan piano ditolak.
 
 ## Versi web (PWA) dan aplikasi Tauri
 
-Selain CLI Python, proyek ini punya versi web di folder `web/` yang berjalan sepenuhnya di browser (tanpa server): unggah berkas audio, analisis, sunting slice, dan mainkan dengan keyboard atau ketuk tutup piano di layar. Versi web bisa dipasang sebagai PWA di Android, Windows, dan macOS.
+Selain CLI Python, proyek ini punya versi web di folder `web/` yang berjalan sepenuhnya di browser (tanpa server): unggah berkas audio atau tempel link YouTube, analisis, sunting slice, dan mainkan dengan keyboard atau ketuk tutup piano di layar. Versi web bisa dipasang sebagai PWA di Android, Windows, dan macOS.
 
 Coba langsung di browser: https://asyadil.github.io/nekono/
 
 Aplikasi desktop dan Android memakai UI web yang sama lewat Tauri 2 (Rust), ada di `web/src-tauri/`. Lihat `web/src-tauri/README.md` untuk cara build.
 
 - Analisis di web memakai pendekatan yang sama dengan CLI (STFT, onset envelope, prosedur slicing S1-S5), tetapi hasilnya bisa sedikit berbeda dari versi Python.
-- Versi web tidak bisa mengunduh audio dari link YouTube; pakai berkas audio lokal.
+- Link YouTube di web: info dan URL audio diambil dari API internal YouTube (InnerTube) di dalam iframe sandbox, lalu audio diunduh per potongan 1 MB lewat proksi publik gratis `proxy.cors.dev` karena browser memblokir unduhan langsung dari `googlevideo.com`. Batas: video maksimal 15 menit, butuh internet, dan audio melewati pihak ketiga tersebut.
+- Deteksi piano otomatis juga berlaku untuk audio dari link YouTube: bagian non-piano dipotong, audio non-piano ditolak.
 - Di web, tombol keyboard hanya terbaca saat jendela aplikasi aktif.
 
 ## Prasyarat
