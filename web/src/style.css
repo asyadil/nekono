@@ -263,6 +263,68 @@ button {
   margin-top: 6px;
 }
 
+.yt-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  margin: -12px 0 30px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(42, 37, 53, 0.72), rgba(31, 27, 40, 0.82));
+}
+
+.yt-label {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.yt-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.yt-row input {
+  flex: 1 1 260px;
+  min-width: 0;
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: rgba(20, 18, 24, 0.65);
+  color: var(--text);
+  outline: none;
+}
+
+.yt-row input:focus {
+  border-color: var(--pink);
+  box-shadow: 0 0 0 3px rgba(255, 102, 170, 0.18);
+}
+
+.yt-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.yt-status {
+  margin: 0;
+  font-size: 13px;
+  color: var(--green);
+  min-height: 0;
+}
+
+.yt-status:empty {
+  display: none;
+}
+
+.yt-status.err {
+  color: #ffb3cf;
+}
+
 .section-title {
   display: flex;
   align-items: center;
