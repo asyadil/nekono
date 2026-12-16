@@ -1,10 +1,12 @@
 /**
  * YouTube link support without our own server.
  *
- * 1. InnerTube (YouTube's internal player API) is called from a hidden sandboxed iframe.
- *    The sandbox has no `allow-same-origin`, so the request carries `Origin: null`, which
- *    youtube.com answers with `200` and `Access-Control-Allow-Origin: null`. The body is
- *    sent as `text/plain`, so the browser sends a simple request without a CORS preflight.
+ * 0. If the local helper (`nekono serve` on http://127.0.0.1:8765) is running, the audio
+ *    is fetched from it (yt-dlp, optionally with the browser's YouTube login cookies).
+ * 1. Otherwise InnerTube (YouTube's internal player API) is called from a hidden sandboxed
+ *    iframe. The sandbox has no `allow-same-origin`, so the request carries `Origin: null`,
+ *    which youtube.com answers with `200` and `Access-Control-Allow-Origin: null`. The body
+ *    is sent as `text/plain`, so the browser sends a simple request without a CORS preflight.
  * 2. googlevideo.com (the media CDN) never sends CORS headers to web pages. The audio bytes
  *    are fetched in <= 1 MB ranges through the free public proxy proxy.cors.dev (6 MiB and
  *    30 s limit per request), then joined into one file for the normal analysis pipeline.
@@ -246,10 +248,89 @@ function safeFileName(title: string): string {
   return (cleaned || "youtube").slice(0, 80);
 }
 
+// ---------------------------------------------------------------------------
+// Optional local helper (`nekono serve` on http://127.0.0.1:8765)
+// ---------------------------------------------------------------------------
+
+const LOCAL_HELPER = "http://127.0.0.1:8765";
+
+function helperFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  // Chrome 142+ asks for Local Network Access permission. targetAddressSpace lets the
+  // request opt in (and skip the mixed-content check); other browsers ignore it.
+  const opts = { ...init, targetAddressSpace: "loopback" } as RequestInit;
+  return fetch(input, opts);
+}
+
+async function helperAvailable(): Promise<boolean> {
+  try {
+    const res = await helperFetch(`${LOCAL_HELPER}/api/health`, {
+      signal: AbortSignal.timeout(1500),
+      cache: "no-store",
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { ok?: boolean; name?: string };
+    return data.ok === true && data.name === "nekono";
+  } catch {
+    return false;
+  }
+}
+
+function decodeHeader(value: string | null): string {
+  if (!value) return "";
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+async function fetchFromLocalHelper(
+  videoId: string,
+  onProgress?: (message: string, fraction: number | null) => void,
+): Promise<YouTubeAudio | null> {
+  if (!(await helperAvailable())) return null;
+  onProgress?.("Mengambil audio lewat helper lokal…", null);
+  const res = await helperFetch(`${LOCAL_HELPER}/api/youtube`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url: `https://www.youtube.com/watch?v=${videoId}` }),
+    signal: AbortSignal.timeout(180_000),
+  });
+  if (!res.ok) {
+    let message = `helper lokal gagal (kode ${res.status})`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data.error) message = data.error;
+    } catch {
+      // keep the generic message
+    }
+    throw new Error(message);
+  }
+  const blob = await res.blob();
+  const title = decodeHeader(res.headers.get("X-Nekono-Title")) || `YouTube ${videoId}`;
+  const author = decodeHeader(res.headers.get("X-Nekono-Author"));
+  const ext = /mp4/i.test(blob.type) ? "m4a" : /webm/i.test(blob.type) ? "webm" : /ogg/i.test(blob.type) ? "ogg" : "audio";
+  return {
+    videoId,
+    title,
+    author,
+    stream: {
+      itag: 0,
+      mimeType: blob.type || "application/octet-stream",
+      url: `${LOCAL_HELPER}/api/youtube`,
+      contentLength: blob.size,
+    },
+    blob,
+    fileName: `${safeFileName(title)}.${ext}`,
+  };
+}
+
 /** Full flow: link -> player info -> audio bytes. */
 export async function fetchYouTubeAudio(link: string, onProgress?: (message: string, fraction: number | null) => void): Promise<YouTubeAudio> {
   const videoId = parseYouTubeId(link);
   if (!videoId) throw new Error("link YouTube tidak valid");
+  const local = await fetchFromLocalHelper(videoId, onProgress);
+  if (local) return local;
   onProgress?.("Mengambil info video…", null);
   const player = await innertubePlayer(videoId);
   let resolved = resolvePlayerResponse(player, videoId);
