@@ -9,6 +9,7 @@ Semua pemrosesan audio berjalan offline. Pemutaran berjalan lokal di Linux dan m
 - `prepare`: ubah berkas audio lokal atau link YouTube menjadi folder lagu berisi slice piano.
 - `edit`: sunting batas slice secara manual (`merge`, `split`, `nudge`, `threshold`), lihat daftar slice, gambar waveform, dan dengarkan pratinjau.
 - `play`: putar slice berikutnya dengan tombol keyboard apa pun; tersedia mode live dan mode offline deterministik untuk menulis WAV.
+- `serve`: jalankan helper lokal di `127.0.0.1` untuk web app; mengambil audio YouTube lewat `yt-dlp` (bisa memakai cookie login browser) dan bisa sekaligus menyajikan web app.
 - Tombol kontrol: ScrollLock (jeda trigger), Home (kembali ke slice pertama), PageUp/PageDown (mundur/maju satu slice), End (keluar).
 - Fade in, crossfade, dan release yang halus; suara panjang (`long`) dapat ditahan dan memudar setelah tombol dilepas.
 - Deteksi piano otomatis: intro dan outro yang bukan piano dipotong, lalu audio yang bukan piano ditolak.
@@ -22,7 +23,7 @@ Coba langsung di browser: https://asyadil.github.io/nekono/
 Aplikasi desktop dan Android memakai UI web yang sama lewat Tauri 2 (Rust), ada di `web/src-tauri/`. Lihat `web/src-tauri/README.md` untuk cara build.
 
 - Analisis di web memakai pendekatan yang sama dengan CLI (STFT, onset envelope, prosedur slicing S1-S5), tetapi hasilnya bisa sedikit berbeda dari versi Python.
-- Link YouTube di web: info dan URL audio diambil dari API internal YouTube (InnerTube) di dalam iframe sandbox, lalu audio diunduh per potongan 1 MB lewat proksi publik gratis `proxy.cors.dev` karena browser memblokir unduhan langsung dari `googlevideo.com`. Batas: video maksimal 15 menit, butuh internet, dan audio melewati pihak ketiga tersebut.
+- Link YouTube di web: kalau helper lokal `nekono serve` berjalan di komputer yang sama, web app memanggil helper itu (`http://127.0.0.1:8765/api/youtube`) dan audio diambil oleh `yt-dlp`, termasuk dengan cookie login YouTube dari browser (`--cookies-from-browser`). Tanpa helper, info dan URL audio diambil dari API internal YouTube (InnerTube) di dalam iframe sandbox, lalu audio diunduh per potongan 1 MB lewat proksi publik gratis `proxy.cors.dev` karena browser memblokir unduhan langsung dari `googlevideo.com`. Batas: video maksimal 15 menit, butuh internet, dan tanpa helper audio melewati pihak ketiga tersebut.
 - Deteksi piano otomatis juga berlaku untuk audio dari link YouTube: bagian non-piano dipotong, audio non-piano ditolak.
 - Di web, tombol keyboard hanya terbaca saat jendela aplikasi aktif.
 
@@ -158,6 +159,25 @@ Format `events.json`:
 ```
 
 `t` dalam detik, `key` adalah kode tombol Linux (30 = A), `down` `true` untuk tekan dan `false` untuk lepas.
+
+### 4. Helper lokal untuk web (opsional, untuk link YouTube + akun login)
+
+Browser tidak bisa membaca cookie YouTube dan tidak boleh mengirim header yang diminta YouTube. Karena itu web app bisa memakai helper kecil di komputer sendiri (`nekono serve`). Helper ini hanya mendengarkan di `127.0.0.1` (tidak bisa diakses dari jaringan lain) dan hanya menerima permintaan dari `https://asyadil.github.io` serta `localhost`/`127.0.0.1`.
+
+```bash
+pip install -U yt-dlp
+nekono serve --cookies-from-browser chrome
+```
+
+Lalu buka http://127.0.0.1:8765/ di browser (helper sekaligus menyajikan `web/dist` bila ada). Halaman di alamat itu satu asal dengan helper, jadi tidak ada masalah izin atau campuran HTTP/HTTPS. Login dulu ke YouTube di browser tersebut; `--cookies-from-browser` menerima `chrome`, `firefox`, `edge`, `brave`, `chromium`, `opera`, `vivaldi`, atau `safari`. Bisa juga memakai berkas cookie: `--cookies cookies.txt`.
+
+Halaman https://asyadil.github.io/nekono/ juga bisa memakai helper yang sedang berjalan:
+
+- Chrome/Edge 142+: browser meminta izin **Local Network Access**; pilih izinkan.
+- Firefox: langsung diizinkan.
+- Safari: memblokir permintaan HTTP ke `127.0.0.1` dari halaman HTTPS; pakai alamat `http://127.0.0.1:8765/` di atas.
+
+Opsi lain: `--port 8765` (ganti port), `--web-dir web/dist` (folder web yang disajikan), `--quiet` (tanpa log).
 
 ## Konfigurasi
 
