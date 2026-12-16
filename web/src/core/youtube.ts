@@ -264,7 +264,8 @@ function helperFetch(input: string, init: RequestInit = {}): Promise<Response> {
 async function helperAvailable(): Promise<boolean> {
   try {
     const res = await helperFetch(`${LOCAL_HELPER}/api/health`, {
-      signal: AbortSignal.timeout(1500),
+      // Give the user time to answer Chrome's Local Network Access prompt.
+      signal: AbortSignal.timeout(20_000),
       cache: "no-store",
     });
     if (!res.ok) return false;
@@ -326,11 +327,18 @@ async function fetchFromLocalHelper(
 }
 
 /** Full flow: link -> player info -> audio bytes. */
-export async function fetchYouTubeAudio(link: string, onProgress?: (message: string, fraction: number | null) => void): Promise<YouTubeAudio> {
+export async function fetchYouTubeAudio(
+  link: string,
+  onProgress?: (message: string, fraction: number | null) => void,
+  options: { useHelper?: boolean } = {},
+): Promise<YouTubeAudio> {
   const videoId = parseYouTubeId(link);
   if (!videoId) throw new Error("link YouTube tidak valid");
-  const local = await fetchFromLocalHelper(videoId, onProgress);
-  if (local) return local;
+  if (options.useHelper !== false) {
+    const local = await fetchFromLocalHelper(videoId, onProgress);
+    if (local) return local;
+    onProgress?.("Helper lokal tidak bisa dihubungi (belum aktif atau diblokir browser), memakai mode browser…", null);
+  }
   onProgress?.("Mengambil info video…", null);
   const player = await innertubePlayer(videoId);
   let resolved = resolvePlayerResponse(player, videoId);
