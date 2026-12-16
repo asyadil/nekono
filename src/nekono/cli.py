@@ -1,4 +1,4 @@
-"""Command line entry point: nekono prepare | edit | play."""
+"""Command line entry point: nekono prepare | edit | play | serve."""
 
 from __future__ import annotations
 
@@ -69,6 +69,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_play.add_argument("--script", default=None, metavar="EVENTS_JSON", help="mode offline: berkas skrip event")
     p_play.add_argument("--render", default=None, metavar="OUT_WAV", help="mode offline: tulis hasil ke WAV")
     p_play.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="timpa parameter")
+
+    p_serve = sub.add_parser("serve", help="jalankan helper lokal untuk web app (YouTube + login)")
+    p_serve.add_argument("--port", type=int, default=8765, help="port lokal (default: 8765)")
+    p_serve.add_argument("--web-dir", default=None, help="folder web app yang disajikan (default: web/dist bila ada)")
+    p_serve.add_argument("--cookies-from-browser", default=None, metavar="BROWSER", help="pakai cookie login YouTube dari browser (chrome, firefox, edge, brave, ...)")
+    p_serve.add_argument("--cookies", default=None, metavar="FILE", help="pakai berkas cookies.txt (format Netscape)")
+    p_serve.add_argument("--quiet", action="store_true", help="jangan cetak log permintaan")
     return parser
 
 
@@ -103,6 +110,18 @@ def _cmd_play(args: argparse.Namespace) -> int:
     return run_play(args)
 
 
+def _cmd_serve(args: argparse.Namespace) -> int:
+    from .serve import run_serve
+
+    return run_serve(
+        port=args.port,
+        web_dir=args.web_dir,
+        cookies_from_browser=args.cookies_from_browser,
+        cookies_file=args.cookies,
+        quiet=args.quiet,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -113,6 +132,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_edit(args)
         if args.command == "play":
             return _cmd_play(args)
+        if args.command == "serve":
+            return _cmd_serve(args)
         parser.error(f"perintah tidak dikenal: {args.command}")
     except NekonoError as exc:
         print(f"nekono: {exc}", file=sys.stderr)
