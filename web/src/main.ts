@@ -8,6 +8,7 @@ import { buildSlices } from "./core/slicing";
 import type { Song } from "./core/songfile";
 import { deleteSong, getSong, listSongs, makeId, putSong, updateSong, type SongRecord } from "./core/storage";
 import { downloadBlob, encodeWav } from "./core/wav";
+import { fetchYouTubeAudio } from "./core/youtube";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 const settings = loadSettings();
@@ -48,7 +49,7 @@ function fmtDate(iso: string): string {
 
 function sanitizeName(name: string): string {
   const stem = name.replace(/\.[^.]+$/, "");
-  const cleaned = stem.replace(/[^0-9A-Za-z._-]+/g, "-").replace(/^[._-]+|[._-]+$/g, "");
+  const cleaned = stem.replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^[._-]+|[._-]+$/g, "");
   return cleaned || "song";
 }
 
@@ -94,7 +95,7 @@ async function renderLibrary(): Promise<void> {
       <div class="view-head">
         <div>
           <h1>Pustaka lagu</h1>
-          <p>Unggah rekaman piano solo, potong menjadi slice, lalu setiap tombol keyboard memutar slice berikutnya.</p>
+          <p>Unggah rekaman piano solo atau tempel link YouTube, potong menjadi slice, lalu setiap tombol keyboard memutar slice berikutnya.</p>
         </div>
       </div>
 
@@ -106,6 +107,16 @@ async function renderLibrary(): Promise<void> {
           <button class="btn" id="demo-song">Coba lagu contoh</button>
         </div>
         <input type="file" id="file-input" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac" class="hidden" />
+      </section>
+
+      <section class="yt-panel">
+        <label class="yt-label" for="yt-url">Atau tempel link YouTube</label>
+        <div class="yt-row">
+          <input id="yt-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://www.youtube.com/watch?v=..." />
+          <button class="btn btn-primary" id="yt-fetch">Ambil dari YouTube</button>
+        </div>
+        <p class="yt-note">Audio diambil di browser tanpa server (API internal YouTube + proksi publik cors.dev). Intro/outro non-piano dipotong otomatis dan audio yang bukan piano ditolak. Maksimal 15 menit.</p>
+        <p class="yt-status" id="yt-status"></p>
       </section>
 
       <h2 class="section-title"><span>Lagu Anda</span><span>${songs.length} lagu</span></h2>
@@ -127,6 +138,7 @@ async function renderLibrary(): Promise<void> {
     fileInput.value = "";
   });
   document.getElementById("demo-song")!.addEventListener("click", () => void prepareDemo());
+  setupYouTubeInput();
   dropzone.addEventListener("dragover", (e) => {
     e.preventDefault();
     dropzone.classList.add("drag");
@@ -184,7 +196,50 @@ async function handleCardAction(node: HTMLElement): Promise<void> {
 // Prepare
 // ---------------------------------------------------------------------------
 
-function openPrepareDialog(file: File): void {
+function setupYouTubeInput(): void {
+  const input = document.getElementById("yt-url") as HTMLInputElement | null;
+  const button = document.getElementById("yt-fetch") as HTMLButtonElement | null;
+  const status = document.getElementById("yt-status");
+  if (!input || !button || !status) return;
+  let busy = false;
+  const start = async () => {
+    const link = input.value.trim();
+    if (busy) return;
+    if (!link) {
+      input.focus();
+      status.className = "yt-status err";
+      status.textContent = "Tempel link YouTube terlebih dahulu.";
+      return;
+    }
+    busy = true;
+    button.disabled = true;
+    status.className = "yt-status";
+    status.textContent = "Menyiapkan…";
+    try {
+      const audio = await fetchYouTubeAudio(link, (message, fraction) => {
+        status.textContent = fraction === null ? message : `${message} ${Math.round(fraction * 100)}%`;
+      });
+      status.textContent = `Selesai: ${audio.title}${audio.author ? ` — ${audio.author}` : ""}`;
+      const file = new File([audio.blob], audio.fileName, { type: audio.blob.type });
+      openPrepareDialog(file, `YouTube: https://www.youtube.com/watch?v=${audio.videoId}`);
+    } catch (err) {
+      status.className = "yt-status err";
+      status.textContent = err instanceof Error ? err.message : "Gagal mengambil audio YouTube";
+    } finally {
+      busy = false;
+      button.disabled = false;
+    }
+  };
+  button.addEventListener("click", () => void start());
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void start();
+    }
+  });
+}
+
+function openPrepareDialog(file: File, sourceLabel: string = file.name): void {
   const name = sanitizeName(file.name);
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop";
@@ -249,7 +304,7 @@ function openPrepareDialog(file: File): void {
         long_ms: Number((document.getElementById("p-long") as HTMLInputElement).value),
       };
       const nameInput = (document.getElementById("p-name") as HTMLInputElement).value.trim() || "song";
-      const id = await prepareFromBlob(file, nameInput, params, startVal === "" ? null : Number(startVal), endVal === "" ? null : Number(endVal), file.name);
+      const id = await prepareFromBlob(file, nameInput, params, startVal === "" ? null : Number(startVal), endVal === "" ? null : Number(endVal), sourceLabel);
       close();
       toast("Lagu selesai dianalisis");
       await openEditor(id);
