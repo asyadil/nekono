@@ -115,7 +115,7 @@ async function renderLibrary(): Promise<void> {
           <input id="yt-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://www.youtube.com/watch?v=..." />
           <button class="btn btn-primary" id="yt-fetch">Ambil dari YouTube</button>
         </div>
-        <p class="yt-note">Audio diambil di browser tanpa server (API internal YouTube + proksi publik cors.dev). Intro/outro non-piano dipotong otomatis dan audio yang bukan piano ditolak. Maksimal 15 menit.</p>
+        <p class="yt-note">Kalau helper lokal <code>nekono serve</code> berjalan di komputer ini, audio diambil lewat helper itu (bisa memakai akun YouTube yang login di browser). Tanpa helper, audio diambil di browser lewat API internal YouTube + proksi publik cors.dev. Intro/outro non-piano dipotong otomatis dan audio yang bukan piano ditolak. Maksimal 15 menit.</p>
         <p class="yt-status" id="yt-status"></p>
       </section>
 
