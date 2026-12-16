@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -24,6 +25,81 @@ from .songfile import NekonoError, audio_path, write_song
 HOP_LENGTH = 512
 TRIM_TOP_DB = 50
 NORMAL_PEAK_DB = -1.0
+PIANO_FRAME = 16384
+PIANO_MIN_RATIO = 0.40
+PIANO_THRESHOLD = 0.50
+
+
+def _frame_piano_score(power: np.ndarray, sr: int) -> float:
+    """Heuristic 0..1 score: tonal harmonic content in the piano range."""
+    n_bins = len(power)
+    bin_hz = sr / (2 * n_bins - 1)
+    lo = max(1, int(60 / bin_hz))
+    hi = min(n_bins - 1, int(np.ceil(4200 / bin_hz)))
+    total = float(np.sum(power[1:]))
+    if total <= 0:
+        return 0.0
+    range_energy = float(np.sum(power[lo : hi + 1]))
+    range_ratio = min(1.0, range_energy / total)
+    f_lo = max(1, int(100 / bin_hz))
+    f_hi = min(n_bins - 1, int(np.ceil(3500 / bin_hz)))
+    band = power[f_lo : f_hi + 1] + 1e-12
+    flatness = float(np.exp(np.mean(np.log(band))) / np.mean(band)) if len(band) else 1.0
+    max_power = float(np.max(power[lo : hi + 1])) if hi >= lo else 0.0
+    avg = range_energy / max(1, hi - lo + 1)
+    crest = max_power / avg if avg > 0 else 0.0
+    tonal = max(0.0, min(1.0, (0.35 - flatness) / 0.28))
+    crest_score = max(0.0, min(1.0, (math.log10(crest + 1.0) - 0.7) / 1.6))
+    return 0.6 * tonal + 0.25 * range_ratio + 0.15 * crest_score
+
+
+def detect_piano_region(mono: np.ndarray, sr: int) -> tuple[int, int, float, bool]:
+    """Return (start, end, ratio, ok) for the piano part of a mono signal.
+
+    Leading and trailing frames that do not look like piano (intro, speech, noise)
+    are excluded. If too few non-silent frames look like piano, ok is False.
+    """
+    y = np.asarray(mono, dtype=np.float64)
+    n = len(y)
+    if n == 0:
+        return 0, 0, 0.0, False
+    global_rms = float(np.sqrt(np.mean(y * y)))
+    if global_rms <= 0:
+        return 0, n, 0.0, False
+    gate = global_rms * (10.0 ** (-30.0 / 20.0))
+    hop = PIANO_FRAME // 2
+    window = np.hanning(PIANO_FRAME)
+    starts: list[int] = []
+    ends: list[int] = []
+    scores: list[float] = []
+    pos = 0
+    while pos < n:
+        chunk = y[pos : pos + PIANO_FRAME]
+        if len(chunk) < PIANO_FRAME:
+            chunk = np.concatenate([chunk, np.zeros(PIANO_FRAME - len(chunk))])
+        rms = float(np.sqrt(np.mean(chunk * chunk)))
+        starts.append(pos)
+        ends.append(min(n, pos + PIANO_FRAME))
+        if rms < gate:
+            scores.append(0.0)
+        else:
+            spectrum = np.fft.rfft(chunk * window)
+            power = (spectrum.real ** 2 + spectrum.imag ** 2).astype(np.float64)
+            scores.append(_frame_piano_score(power, sr))
+        if pos + PIANO_FRAME >= n:
+            break
+        pos += hop
+    non_silent = [i for i, sc in enumerate(scores) if sc > 0.0]
+    if not non_silent:
+        return 0, n, 0.0, False
+    active = [i for i in non_silent if scores[i] >= PIANO_THRESHOLD]
+    if not active:
+        return 0, n, 0.0, False
+    ratio = len(active) / len(non_silent)
+    ok = ratio >= PIANO_MIN_RATIO
+    start = starts[active[0]]
+    end = max(start + 1, ends[active[-1]])
+    return start, end, ratio, ok
 
 
 def _find_tool(name: str) -> str | None:
@@ -168,7 +244,7 @@ def analyze_stereo(
     params: dict[str, Any],
     hpss: bool = False,
 ) -> tuple[list[dict[str, Any]], np.ndarray]:
-    """Trim, normalize, and detect candidates from stereo float audio.
+    """Trim, reject non-piano, normalize, and detect candidates from stereo float audio.
 
     Returns ``(candidates, processed_stereo)``. The same trim indices are applied
     to stereo and mono. One gain normalizes the whole song to -1 dBFS.
@@ -193,6 +269,17 @@ def analyze_stereo(
         raise NekonoError("audio hening; tidak ada nada untuk dianalisis")
     audio = np.array(audio[start:end], dtype=np.float32, copy=True)
     mono = np.mean(audio, axis=1, dtype=np.float32)
+
+    # Drop leading/trailing non-piano parts (intro, speech, noise) and reject
+    # recordings that mostly do not look like piano.
+    p_start, p_end, ratio, ok = detect_piano_region(mono, sr)
+    if not ok:
+        raise NekonoError(
+            f"audio ini sepertinya bukan piano (skor piano {ratio:.0%}); analisis dibatalkan"
+        )
+    if p_start > 0 or p_end < len(audio):
+        audio = np.array(audio[p_start:p_end], dtype=np.float32, copy=True)
+        mono = np.mean(audio, axis=1, dtype=np.float32)
 
     peak = float(np.max(np.abs(audio)))
     if peak <= 0.0:
