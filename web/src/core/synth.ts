@@ -1,3 +1,5 @@
+import { SplendidGrandPiano } from "smplr";
+import { PitchDetector } from "pitchy";
 import type { PlayParams } from "./config";
 import type { EngineCallbacks } from "./engine";
 import type { Slice } from "./slicing";
@@ -6,16 +8,16 @@ export interface SynthNote {
   index: number;
   kind: "short" | "long";
   freq: number;
+  midi: number;
 }
 
 interface SynthVoice {
   vid: number;
   index: number;
   kind: "short" | "long";
-  freq: number;
+  midi: number;
   owners: Set<string>;
-  oscillators: OscillatorNode[];
-  gain: GainNode;
+  handle: ReturnType<ReturnType<typeof SplendidGrandPiano>["start"]> | null;
   startedAt: number;
   released: boolean;
   forced: boolean;
@@ -24,65 +26,47 @@ interface SynthVoice {
   timers: number[];
 }
 
-/** Detect a fundamental frequency from a slice of the original recording. */
-function detectPitch(mono: Float32Array, start: number, end: number, sr: number): number {
-  const len = end - start;
-  if (len < 256) return 0;
-  const N = Math.min(len, Math.floor(sr * 0.12));
-  const minLag = Math.max(1, Math.floor(sr / 4200));
-  const maxLag = Math.min(N - 1, Math.floor(sr / 27.5));
-  let e0 = 0;
-  for (let i = 0; i < N; i++) e0 += mono[start + i] * mono[start + i];
-  if (e0 <= 1e-8) return 0;
-  let bestLag = -1;
-  let bestCorr = 0;
-  for (let lag = minLag; lag <= maxLag; lag++) {
-    let corr = 0;
-    let elag = 0;
-    for (let i = 0; i < N - lag; i++) {
-      corr += mono[start + i] * mono[start + i + lag];
-      elag += mono[start + i + lag] * mono[start + i + lag];
-    }
-    const denom = Math.sqrt(e0 * elag);
-    const norm = denom > 0 ? corr / denom : 0;
-    if (norm > bestCorr) {
-      bestCorr = norm;
-      bestLag = lag;
-    }
+const FRAME = 2048;
+let detector: PitchDetector<Float32Array> | null = null;
+function getDetector(): PitchDetector<Float32Array> {
+  if (!detector) {
+    detector = PitchDetector.forFloat32Array(FRAME);
+    detector.clarityThreshold = 0.7;
+    detector.minVolumeDecibels = -55;
   }
-  if (bestLag < 0 || bestCorr < 0.55) return 0;
-  const c0 = bestCorr;
-  let cPrev = 0;
-  let cNext = 0;
-  if (bestLag > minLag) {
-    let p = 0, e = 0;
-    for (let i = 0; i < N - (bestLag - 1); i++) {
-      p += mono[start + i] * mono[start + i + (bestLag - 1)];
-      e += mono[start + i + (bestLag - 1)] * mono[start + i + (bestLag - 1)];
-    }
-    cPrev = e > 0 ? p / Math.sqrt(e0 * e) : 0;
-  }
-  if (bestLag < maxLag) {
-    let p = 0, e = 0;
-    for (let i = 0; i < N - (bestLag + 1); i++) {
-      p += mono[start + i] * mono[start + i + (bestLag + 1)];
-      e += mono[start + i + (bestLag + 1)] * mono[start + i + (bestLag + 1)];
-    }
-    cNext = e > 0 ? p / Math.sqrt(e0 * e) : 0;
-  }
-  const denom2 = 2 * (2 * c0 - cPrev - cNext);
-  const shift = denom2 > 0 ? (cNext - cPrev) / denom2 : 0;
-  const period = bestLag + shift;
-  if (period <= 0) return 0;
-  return sr / period;
+  return detector;
 }
 
-function snapToSemitone(freq: number): number {
-  if (freq <= 0) return 0;
-  const a4 = 440;
-  const semitones = 12 * Math.log2(freq / a4);
-  const rounded = Math.round(semitones);
-  return a4 * Math.pow(2, rounded / 12);
+function freqToMidi(freq: number): number {
+  if (freq <= 0) return 69;
+  const midi = 69 + 12 * Math.log2(freq / 440);
+  const rounded = Math.round(midi);
+  return Math.max(21, Math.min(108, rounded));
+}
+
+function detectPitch(mono: Float32Array, start: number, end: number, sr: number): number {
+  const len = end - start;
+  if (len < 64) return 0;
+  const d = getDetector();
+  const offsets = [0, Math.floor(len * 0.08), Math.floor(len * 0.18)];
+  let bestFreq = 0;
+  let bestClarity = 0;
+  for (const off of offsets) {
+    const s = start + off;
+    if (end - s < 128) continue;
+    const frame = new Float32Array(FRAME);
+    for (let i = 0; i < FRAME; i++) {
+      const idx = s + i;
+      frame[i] = idx < end ? mono[idx] : 0;
+    }
+    const [freq, clarity] = d.findPitch(frame, sr);
+    if (freq > 0 && clarity > bestClarity) {
+      bestClarity = clarity;
+      bestFreq = freq;
+    }
+  }
+  if (bestClarity < 0.55) return 0;
+  return bestFreq;
 }
 
 export function buildSynthNotes(mono: Float32Array, slices: readonly Slice[], sr: number): SynthNote[] {
@@ -90,17 +74,16 @@ export function buildSynthNotes(mono: Float32Array, slices: readonly Slice[], sr
     const start = Math.max(0, Math.min(mono.length - 1, sl.start));
     const end = Math.max(start + 1, Math.min(mono.length, sl.eff_end));
     const raw = detectPitch(mono, start, end, sr);
-    const freq = snapToSemitone(raw > 0 ? raw : 0);
+    const midi = raw > 0 ? freqToMidi(raw) : 69;
+    const freq = 440 * Math.pow(2, (midi - 69) / 12);
     return {
       index: sl.i,
       kind: sl.kind,
-      freq: freq > 0 ? freq : 440,
+      freq,
+      midi,
     };
   });
 }
-
-const PARTIALS = [1, 2, 3, 4, 5, 6];
-const AMPS = [1, 0.42, 0.22, 0.12, 0.07, 0.04];
 
 export class SynthEngine {
   pointer = 0;
@@ -115,14 +98,20 @@ export class SynthEngine {
   private currentVid = 0;
   private pressed = new Set<string>();
   private callbacks: EngineCallbacks;
+  private instrument: ReturnType<typeof SplendidGrandPiano> | null = null;
+  private readyPromise: Promise<void> = Promise.resolve();
 
   constructor(ctx: AudioContext, params: PlayParams, callbacks: EngineCallbacks = {}) {
     this.ctx = ctx;
-    this.params = { ...params, policy: "layer", max_voices: Math.max(params.max_voices, 24) };
+    this.params = { ...params };
     this.callbacks = callbacks;
     this.master = ctx.createGain();
     this.master.gain.value = params.master_gain;
     this.master.connect(ctx.destination);
+  }
+
+  get ready(): Promise<void> {
+    return this.readyPromise;
   }
 
   setNotes(notes: SynthNote[]): void {
@@ -133,6 +122,18 @@ export class SynthEngine {
   setSource(mono: Float32Array, slices: readonly Slice[], sr: number): void {
     const notes = buildSynthNotes(mono, slices, sr);
     this.setNotes(notes);
+    const midiNotes = [...new Set(notes.map((n) => n.midi))];
+    try {
+      this.instrument = SplendidGrandPiano(this.ctx, {
+        notesToLoad: { notes: midiNotes.length ? midiNotes : [69], fallback: "nearest" },
+        volume: 100,
+        destination: this.master,
+      });
+      this.readyPromise = this.instrument.ready.catch(() => undefined);
+    } catch {
+      this.instrument = null;
+      this.readyPromise = Promise.resolve();
+    }
   }
 
   get sliceCount(): number {
@@ -169,35 +170,22 @@ export class SynthEngine {
   private startVoice(vid: number, index: number, key: string): void {
     const note = this.notes[index];
     if (!note) return;
-    this.applyPolicy();
-    this.enforceVoiceLimit();
     const now = this.ctx.currentTime;
-    const gain = this.ctx.createGain();
-    gain.connect(this.master);
-    gain.gain.setValueAtTime(0, now);
-    gain.gain.linearRampToValueAtTime(1, now + 0.012);
-    const oscillators: OscillatorNode[] = [];
-    for (let p=0; p < PARTIALS.length; p++) {
-      const f = note.freq * PARTIALS[p] * (1 + 0.0007 * PARTIALS[p] * PARTIALS[p]);
-      if (f > this.ctx.sampleRate / 2.2) continue;
-      const osc = this.ctx.createOscillator();
-      osc.type = "sine";
-      osc.frequency.value = f;
-      const og = this.ctx.createGain();
-      og.gain.value = AMPS[p] * 0.18;
-      osc.connect(og);
-      og.connect(gain);
-      osc.start(now);
-      oscillators.push(osc);
+    let handle: ReturnType<ReturnType<typeof SplendidGrandPiano>["start"]> | null = null;
+    if (this.instrument) {
+      try {
+        handle = this.instrument.start({ note: note.midi, velocity: 96 });
+      } catch {
+        handle = null;
+      }
     }
     const voice: SynthVoice = {
       vid,
       index,
       kind: note.kind,
-      freq: note.freq,
+      midi: note.midi,
       owners: new Set([key]),
-      oscillators,
-      gain,
+      handle,
       startedAt: now,
       released: false,
       forced: false,
@@ -213,93 +201,38 @@ export class SynthEngine {
     if (voice.done) return;
     voice.done = true;
     for (const t of voice.timers) window.clearTimeout(t);
-    for (const osc of voice.oscillators) {
-      try {
-        osc.stop();
-      } catch {
-        // already stopped
-      }
-      osc.disconnect();
-    }
-    voice.gain.disconnect();
     this.voices = this.voices.filter((v) => v !== voice);
-  }
-
-  private fadeOut(voice: SynthVoice, seconds: number): void {
-    if (voice.done || voice.forced) return;
-    const now = this.ctx.currentTime;
-    const fade = Math.max(0.03, seconds);
-    const param = voice.gain.gain;
-    try {
-      param.cancelAndHoldAtTime(now);
-    } catch {
-      param.cancelScheduledValues(now);
-      param.setValueAtTime(param.value, now);
-    }
-    param.linearRampToValueAtTime(0, now + fade);
-    voice.forced = true;
-    for (const osc of voice.oscillators) {
-      try {
-        osc.stop(now + fade + 0.02);
-      } catch {
-        // ignore
-      }
-    }
-    const timer = window.setTimeout(() => this.finishVoice(voice), fade * 1000 + 60);
-    voice.timers.push(timer);
   }
 
   private releaseVoice(voice: SynthVoice, delay: number): void {
     if (voice.done || voice.released || voice.forced) return;
     const now = this.ctx.currentTime;
     const at = now + Math.max(0, delay);
-    const release = Math.max(0.2, this.params.release_ms / 1000);
-    const param = voice.gain.gain;
-    try {
-      param.cancelScheduledValues(at);
-      param.setValueAtTime(1, at);
-    } catch {
-      // ignore
-    }
-    if (release <= 0) param.setValueAtTime(0, at);
-    else param.linearRampToValueAtTime(0, at + release);
+    const minHold = Math.max(0, this.params.min_hold_ms / 1000);
+    const elapsed = now - voice.startedAt;
+    const stopAt = elapsed >= minHold ? at : voice.startedAt + minHold;
     voice.released = true;
     voice.forced = true;
-    const stopAt = at + release;
-    for (const osc of voice.oscillators) {      try {
-        osc.stop(stopAt + 0.02);
+    if (voice.handle) {
+      try {
+        voice.handle.stop(Math.max(this.ctx.currentTime, stopAt));
       } catch {
-        // ignore
+        try {
+          voice.handle.stop();
+        } catch {
+          // ignore
+        }
       }
     }
-    const timer = window.setTimeout(() => this.finishVoice(voice), Math.max(0, stopAt - now) * 1000 + 60);
+    const timer = window.setTimeout(() => this.finishVoice(voice), Math.max(0, stopAt - now) * 1000 + 120);
     voice.timers.push(timer);
-  }
-
-  private applyPolicy(): void {
-    for (const voice of this.voices) {
-      if (voice.done) continue;
-      if (this.params.policy === "layer" && voice.kind === "long" && voice.owners.size > 0 && !voice.forced) continue;
-      if (!voice.forced) this.fadeOut(voice, Math.min(Math.max(0.03, this.params.xfade_ms / 1000), 0.08));
-    }
-  }
-
-  private enforceVoiceLimit(): void {
-    const active = this.voices.filter((v) => !v.done && !v.forced && !(v.kind === "long" && v.owners.size > 0));
-    const limit = Math.max(1, this.params.max_voices);
-    if (active.length < limit) return;
-    active.sort((a, b) => a.seq - b.seq);
-    const removeCount = active.length - limit + 1;
-    for (const voice of active.slice(0, removeCount)) {
-      this.fadeOut(voice, this.params.xfade_ms / 1000);
-    }
   }
 
   private keyUp(key: string): void {
     this.pressed.delete(key);
     this.callbacks.onReleaseKey?.(key);
     const now = this.ctx.currentTime;
-          const minHold = Math.max(0.2, this.params.min_hold_ms / 1000);
+    const minHold = Math.max(0, this.params.min_hold_ms / 1000);
     for (const voice of this.voices) {
       if (voice.done || voice.forced || !voice.owners.has(key)) continue;
       voice.owners.delete(key);
@@ -310,7 +243,23 @@ export class SynthEngine {
   }
 
   stopAll(): void {
-    for (const voice of [...this.voices]) this.fadeOut(voice, this.params.release_ms / 1000);
+    for (const voice of [...this.voices]) {
+      if (voice.handle) {
+        try {
+          voice.handle.stop();
+        } catch {
+          // ignore
+        }
+      }
+      this.finishVoice(voice);
+    }
+    if (this.instrument) {
+      try {
+        this.instrument.stop();
+      } catch {
+        // ignore
+      }
+    }
   }
 
   feed(key: string, kind: "down" | "up"): void {
