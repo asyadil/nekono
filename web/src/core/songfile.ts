@@ -3,6 +3,12 @@ import type { Candidate, Slice } from "./slicing";
 
 export const SONG_VERSION = 3;
 
+export interface MidiNote {
+  midi: number;
+  time: number;
+  duration: number;
+}
+
 export interface Song {
   version: 3;
   sr: number;
@@ -13,6 +19,7 @@ export interface Song {
   };
   candidates: Candidate[];
   slices: Slice[];
+  midiNotes?: MidiNote[];
 }
 
 export interface SongSummary {

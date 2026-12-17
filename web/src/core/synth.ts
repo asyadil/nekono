@@ -26,15 +26,15 @@ interface SynthVoice {
   timers: number[];
 }
 
-const FRAME = 2048;
-let detector: PitchDetector<Float32Array> | null = null;
-function getDetector(): PitchDetector<Float32Array> {
-  if (!detector) {
-    detector = PitchDetector.forFloat32Array(FRAME);
-    detector.clarityThreshold = 0.7;
-    detector.minVolumeDecibels = -55;
+const detectors = new Map<number, PitchDetector<Float32Array>>();
+function getDetector(size: number): PitchDetector<Float32Array> {
+  if (!detectors.has(size)) {
+    const d = PitchDetector.forFloat32Array(size);
+    d.clarityThreshold = 0.6;
+    d.minVolumeDecibels = -60;
+    detectors.set(size, d);
   }
-  return detector;
+  return detectors.get(size)!;
 }
 
 function freqToMidi(freq: number): number {
@@ -46,27 +46,36 @@ function freqToMidi(freq: number): number {
 
 function detectPitch(mono: Float32Array, start: number, end: number, sr: number): number {
   const len = end - start;
-  if (len < 64) return 0;
-  const d = getDetector();
-  const offsets = [0, Math.floor(len * 0.08), Math.floor(len * 0.18)];
-  let bestFreq = 0;
-  let bestClarity = 0;
-  for (const off of offsets) {
-    const s = start + off;
-    if (end - s < 128) continue;
-    const frame = new Float32Array(FRAME);
-    for (let i = 0; i < FRAME; i++) {
-      const idx = s + i;
-      frame[i] = idx < end ? mono[idx] : 0;
-    }
-    const [freq, clarity] = d.findPitch(frame, sr);
-    if (freq > 0 && clarity > bestClarity) {
-      bestClarity = clarity;
-      bestFreq = freq;
+  if (len < 256) return 0;
+  const stableStart = Math.min(end - 256, start + Math.round(sr * 0.03));
+  const stableLast = Math.min(end - 256, start + Math.round(sr * 0.22));
+  const sizes = len < 2048 ? [1024, 2048] : [2048, 4096];
+  const candidates: { freq: number; clarity: number }[] = [];
+  for (const size of sizes) {
+    const det = getDetector(size);
+    const step = Math.max(256, Math.round(size / 4));
+    for (let off = stableStart; off <= stableLast; off += step) {
+      const frame = new Float32Array(size);
+      for (let i = 0; i < size; i++) {
+        const idx = off + i;
+        frame[i] = idx < end ? mono[idx] : 0;
+      }
+      const [freq, clarity] = det.findPitch(frame, sr);
+      if (freq > 0 && clarity >= 0.55) candidates.push({ freq, clarity });
     }
   }
-  if (bestClarity < 0.55) return 0;
-  return bestFreq;
+  if (candidates.length === 0) return 0;
+  const freqs = candidates.map((c) => c.freq).sort((a, b) => a - b);
+  let median = freqs[Math.floor(freqs.length / 2)];
+  if (freqs.length % 2 === 0) {
+    median = (freqs[freqs.length / 2 - 1] + freqs[freqs.length / 2]) / 2;
+  }
+  const maxClarity = Math.max(...candidates.map((c) => c.clarity));
+  const half = candidates.filter((c) => Math.abs(c.freq - median / 2) / Math.max(1, median / 2) < 0.08);
+  if (half.length > 0 && Math.max(...half.map((c) => c.clarity)) >= maxClarity * 0.65) {
+    median = median / 2;
+  }
+  return median;
 }
 
 export function buildSynthNotes(mono: Float32Array, slices: readonly Slice[], sr: number): SynthNote[] {
@@ -119,10 +128,7 @@ export class SynthEngine {
     this.notes = notes;
   }
 
-  setSource(mono: Float32Array, slices: readonly Slice[], sr: number): void {
-    const notes = buildSynthNotes(mono, slices, sr);
-    this.setNotes(notes);
-    const midiNotes = [...new Set(notes.map((n) => n.midi))];
+  private loadInstrument(midiNotes: number[]): void {
     try {
       this.instrument = SplendidGrandPiano(this.ctx, {
         notesToLoad: { notes: midiNotes.length ? midiNotes : [69], fallback: "nearest" },
@@ -134,6 +140,24 @@ export class SynthEngine {
       this.instrument = null;
       this.readyPromise = Promise.resolve();
     }
+  }
+
+  setSource(mono: Float32Array, slices: readonly Slice[], sr: number): void {
+    const notes = buildSynthNotes(mono, slices, sr);
+    this.setNotes(notes);
+    this.loadInstrument([...new Set(notes.map((n) => n.midi))]);
+  }
+
+  setMidiNotes(notes: { midi: number; duration: number }[]): void {
+    this.stopAll();
+    const synthNotes = notes.map((n, i) => ({
+      index: i,
+      kind: (n.duration >= 0.35 ? "long" : "short") as "short" | "long",
+      freq: 440 * Math.pow(2, (n.midi - 69) / 12),
+      midi: n.midi,
+    }));
+    this.notes = synthNotes;
+    this.loadInstrument([...new Set(synthNotes.map((n) => n.midi))]);
   }
 
   get sliceCount(): number {
