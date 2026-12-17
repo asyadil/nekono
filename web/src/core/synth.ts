@@ -118,7 +118,7 @@ export class SynthEngine {
 
   constructor(ctx: AudioContext, params: PlayParams, callbacks: EngineCallbacks = {}) {
     this.ctx = ctx;
-    this.params = { ...params };
+    this.params = { ...params, policy: "layer", max_voices: Math.max(params.max_voices, 12) };
     this.callbacks = callbacks;
     this.master = ctx.createGain();
     this.master.gain.value = params.master_gain;
@@ -175,7 +175,7 @@ export class SynthEngine {
     const gain = this.ctx.createGain();
     gain.connect(this.master);
     gain.gain.setValueAtTime(0, now);
-    gain.gain.linearRampToValueAtTime(1, now + 0.008);
+    gain.gain.linearRampToValueAtTime(1, now + 0.012);
     const oscillators: OscillatorNode[] = [];
     for (let p=0; p < PARTIALS.length; p++) {
       const f = note.freq * PARTIALS[p];
@@ -184,7 +184,7 @@ export class SynthEngine {
       osc.type = "sine";
       osc.frequency.value = f;
       const og = this.ctx.createGain();
-      og.gain.value = AMPS[p] * 0.18;
+      og.gain.value = AMPSKp] * 0.18;
       osc.connect(og);
       og.connect(gain);
       osc.start(now);
@@ -228,7 +228,7 @@ export class SynthEngine {
   private fadeOut(voice: SynthVoice, seconds: number): void {
     if (voice.done || voice.forced) return;
     const now = this.ctx.currentTime;
-    const fade = Math.max(0.005, seconds);
+    const fade = Math.max(0.03, seconds);
     const param = voice.gain.gain;
     try {
       param.cancelAndHoldAtTime(now);
@@ -253,7 +253,7 @@ export class SynthEngine {
     if (voice.done || voice.released || voice.forced) return;
     const now = this.ctx.currentTime;
     const at = now + Math.max(0, delay);
-    const release = this.params.release_ms / 1000;
+    const release = Math.max(0.2, this.params.release_ms / 1000);
     const param = voice.gain.gain;
     try {
       param.cancelScheduledValues(at);
@@ -280,7 +280,7 @@ export class SynthEngine {
     for (const voice of this.voices) {
       if (voice.done) continue;
       if (this.params.policy === "layer" && voice.kind === "long" && voice.owners.size > 0 && !voice.forced) continue;
-      if (!voice.forced) this.fadeOut(voice, Math.min(this.params.xfade_ms / 1000, 0.05));
+      if (!voice.forced) this.fadeOut(voice, Math.min(Math.max(0.03, this.params.xfade_ms / 1000), 0.08));
     }
   }
 
@@ -299,7 +299,7 @@ export class SynthEngine {
     this.pressed.delete(key);
     this.callbacks.onReleaseKey?.(key);
     const now = this.ctx.currentTime;
-    const minHold = this.params.min_hold_ms / 1000;
+          const minHold = Math.max(0.2, this.params.min_hold_ms / 1000);
     for (const voice of this.voices) {
       if (voice.done || voice.forced || !voice.owners.has(key)) continue;
       voice.owners.delete(key);
