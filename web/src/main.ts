@@ -4,6 +4,7 @@ import { DEFAULTS_PLAY, DEFAULTS_PREPARE, loadSettings, pickSliceParams, type Pr
 import { makeDemoAudio } from "./core/demo";
 import { applyEdit, type EditCommand } from "./core/edit";
 import { PlayEngine, playSlicePreview } from "./core/engine";
+import { buildSamplerNotes, SamplerEngine } from "./core/sampler";
 import { buildSlices } from "./core/slicing";
 import type { Song } from "./core/songfile";
 import { deleteSong, getSong, listSongs, makeId, putSong, updateSong, type SongRecord } from "./core/storage";
@@ -435,6 +436,7 @@ function renderEditor(): void {
         </div>
         <div class="editor-bar" style="margin:0">
           <button class="btn btn-primary" id="play-now">Mainkan dengan keyboard</button>
+          <button class="btn" id="play-sampler" title="Prototipe: ekor nada alami dan nada bisa ditahan">Coba sampler baru</button>
         </div>
       </div>
 
@@ -516,6 +518,10 @@ function renderEditor(): void {
   document.getElementById("play-now")!.addEventListener("click", () => {
     stopPreview();
     if (currentRecord) void openPlay(currentRecord.id);
+  });
+  document.getElementById("play-sampler")!.addEventListener("click", () => {
+    stopPreview();
+    if (currentRecord) void openPlay(currentRecord.id, "sampler");
   });
 
   const canvas = document.getElementById("wave") as HTMLCanvasElement;
@@ -716,7 +722,7 @@ function isTouchDevice(): boolean {
   return window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
 }
 
-async function openPlay(id: string): Promise<void> {
+async function openPlay(id: string, mode: "slice" | "sampler" = "slice"): Promise<void> {
   stopPreview();
   const record = await getSong(id);
   const song = record.song;
@@ -732,6 +738,7 @@ async function openPlay(id: string): Promise<void> {
 
   const ctx = getAudioCtx();
   const touch = isTouchDevice();
+  const unit = mode === "sampler" ? "nada" : "slice";
 
   const screen = document.createElement("div");
   screen.className = "play-screen";
@@ -740,8 +747,8 @@ async function openPlay(id: string): Promise<void> {
       <div style="display:flex;align-items:center;gap:12px;min-width:0">
         <button class="btn btn-ghost btn-sm icon-btn" id="play-back" title="Kembali" aria-label="Kembali">←</button>
         <div class="play-title">
-          <strong>${esc(record.name)}</strong>
-          <span id="play-progress">0 / ${slices.length} slice</span>
+          <strong>${esc(record.name)}${mode === "sampler" ? " · sampler" : ""}</strong>
+          <span id="play-progress">0 / ${slices.length} ${unit}</span>
         </div>
       </div>
       <div class="play-top-actions">
@@ -813,28 +820,38 @@ async function openPlay(id: string): Promise<void> {
     }
   };
 
-  const engine = new PlayEngine(ctx, { ...DEFAULTS_PLAY, ...settings.play }, {
-    onStart: (sliceIndex, keyLabel) => {
+  const callbacks = {
+    onStart: (sliceIndex: number, keyLabel: string, kind?: "short" | "long") => {
       const sl = slices[sliceIndex];
       countEl.textContent = String(sliceIndex + 1);
-      kindEl.textContent = sl?.kind === "long" ? "long" : "short";
-      progressEl.textContent = `${sliceIndex + 1} / ${slices.length} slice`;
+      kindEl.textContent = (kind ?? sl?.kind) === "long" ? "long" : "short";
+      progressEl.textContent = `${sliceIndex + 1} / ${slices.length} ${unit}`;
       cookie.classList.remove("bump");
       void cookie.offsetWidth;
       cookie.classList.add("bump");
       flashKey(keyLabel, true);
     },
-    onReleaseKey: (keyLabel) => flashKey(keyLabel, false),
-  });
+    onReleaseKey: (keyLabel: string) => flashKey(keyLabel, false),
+  };
 
-  const buffers: AudioBuffer[] = slices.map((sl) => {
-    const len = Math.max(1, sl.eff_end - sl.start);
-    const buffer = ctx.createBuffer(2, len, song.sr);
-    buffer.getChannelData(0).set(record.left.subarray(sl.start, sl.eff_end));
-    buffer.getChannelData(1).set(record.right.subarray(sl.start, sl.eff_end));
-    return buffer;
-  });
-  engine.setBuffers(buffers);
+  let engine: PlayEngine | SamplerEngine;
+  if (mode === "sampler") {
+    const sampler = new SamplerEngine(ctx, { ...DEFAULTS_PLAY, ...settings.play }, callbacks);
+    const notes = buildSamplerNotes(mergeToMono(record.left, record.right), slices, song.sr);
+    sampler.setAudio(record.left, record.right, song.sr, notes);
+    engine = sampler;
+  } else {
+    const sliceEngine = new PlayEngine(ctx, { ...DEFAULTS_PLAY, ...settings.play }, callbacks);
+    const buffers: AudioBuffer[] = slices.map((sl) => {
+      const len = Math.max(1, sl.eff_end - sl.start);
+      const buffer = ctx.createBuffer(2, len, song.sr);
+      buffer.getChannelData(0).set(record.left.subarray(sl.start, sl.eff_end));
+      buffer.getChannelData(1).set(record.right.subarray(sl.start, sl.eff_end));
+      return buffer;
+    });
+    sliceEngine.setBuffers(buffers);
+    engine = sliceEngine;
+  }
 
   const setHint = () => {
     if (!engine.enabled) {
@@ -842,7 +859,10 @@ async function openPlay(id: string): Promise<void> {
       return;
     }
     if (touch) {
-      hintEl.innerHTML = "Ketuk tuts piano di bawah untuk memicu slice. Tahan untuk slice panjang.";
+      hintEl.innerHTML =
+        mode === "sampler"
+          ? "Ketuk tuts piano di bawah untuk memicu nada. Tahan untuk menahan nada."
+          : "Ketuk tuts piano di bawah untuk memicu slice. Tahan untuk slice panjang.";
     } else {
       hintEl.style.display = "none";
     }
@@ -891,7 +911,7 @@ async function openPlay(id: string): Promise<void> {
       if (e.code === "Home") {
         e.preventDefault();
         engine.pointer = 0;
-        progressEl.textContent = `0 / ${slices.length} slice`;
+        progressEl.textContent = `0 / ${slices.length} ${unit}`;
         return;
       }
       if (e.code === "PageUp") {
@@ -943,7 +963,7 @@ async function openPlay(id: string): Promise<void> {
     engine.reset();
     countEl.textContent = "0";
     kindEl.textContent = "siap";
-    progressEl.textContent = `0 / ${slices.length} slice`;
+    progressEl.textContent = `0 / ${slices.length} ${unit}`;
     cookie.classList.remove("bump");
   });
 
