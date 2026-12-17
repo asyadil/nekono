@@ -118,7 +118,7 @@ export class SynthEngine {
 
   constructor(ctx: AudioContext, params: PlayParams, callbacks: EngineCallbacks = {}) {
     this.ctx = ctx;
-    this.params = { ...params, policy: "layer", max_voices: Math.max(params.max_voices, 12) };
+    this.params = { ...params, policy: "layer", max_voices: Math.max(params.max_voices, 24) };
     this.callbacks = callbacks;
     this.master = ctx.createGain();
     this.master.gain.value = params.master_gain;
@@ -285,7 +285,7 @@ export class SynthEngine {
   }
 
   private enforceVoiceLimit(): void {
-    const active = this.voices.filter((v) => !v.done && !v.forced);
+    const active = this.voices.filter((v) => !v.done && !v.forced && !(v.kind === "long" && v.owners.size > 0));
     const limit = Math.max(1, this.params.max_voices);
     if (active.length < limit) return;
     active.sort((a, b) => a.seq - b.seq);
