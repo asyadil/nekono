@@ -184,7 +184,7 @@ export class SynthEngine {
       osc.type = "sine";
       osc.frequency.value = f;
       const og = this.ctx.createGain();
-      og.gain.value = AMPSKp] * 0.18;
+      og.gain.value = AMPS[p] * 0.18;
       osc.connect(og);
       og.connect(gain);
       osc.start(now);
