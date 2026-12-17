@@ -838,6 +838,8 @@ async function openPlay(id: string, mode: "slice" | "sampler" = "slice"): Promis
   if (mode === "sampler") {
     const synth = new SynthEngine(ctx, { ...DEFAULTS_PLAY, ...settings.play }, callbacks);
     synth.setSource(mergeToMono(record.left, record.right), slices, song.sr);
+    hintEl.textContent = "Memuat suara piano…";
+    await synth.ready;
     engine = synth;
   } else {
     const sliceEngine = new PlayEngine(ctx, { ...DEFAULTS_PLAY, ...settings.play }, callbacks);
