@@ -38,7 +38,7 @@ export class PlayEngine {
 
   constructor(ctx: AudioContext, params: PlayParams, callbacks: EngineCallbacks = {}) {
     this.ctx = ctx;
-    this.params = { ...params };
+    this.params = { ...params, max_voices: Math.max(params.max_voices, 32) };
     this.callbacks = callbacks;
     this.master = ctx.createGain();
     this.master.gain.value = params.master_gain;
@@ -164,18 +164,13 @@ export class PlayEngine {
 
   private applyPolicy(): void {
     for (const voice of this.voices) {
-      if (voice.done) continue;
-      if (this.params.policy === "layer" && voice.kind === "long" && voice.owners.size > 0 && !voice.forced) continue;
-      if (!voice.forced) this.fadeOut(voice, Math.min(this.params.xfade_ms / 1000, Math.max(0, voice.duration - (this.ctx.currentTime - voice.startedAt))));
+      if (voice.done || voice.forced) continue;
+      // jangan potong slice yang belum selesai
     }
   }
 
   private enforceVoiceLimit(): void {
-    const sustained = this.voices.filter((v) => !v.done && !v.forced && !v.released);
-    if (sustained.length < this.params.max_voices) return;
-    sustained.sort((a, b) => a.seq - b.seq);
-    const removeCount = sustained.length - this.params.max_voices + 1;
-    for (const voice of sustained.slice(0, removeCount)) this.fadeOut(voice, this.params.xfade_ms / 1000);
+    // jangan potong slice yang belum selesai
   }
 
   private keyUp(key: string): void {
@@ -185,25 +180,7 @@ export class PlayEngine {
       if (voice.done || voice.forced) continue;
       if (!voice.owners.has(key)) continue;
       voice.owners.delete(key);
-      if (voice.kind === "long" && voice.owners.size === 0 && !voice.released) {
-        voice.released = true;
-        const now = this.ctx.currentTime;
-        const elapsed = now - voice.startedAt;
-        const minHold = this.params.min_hold_ms / 1000;
-        const release = this.params.release_ms / 1000;
-        const releaseAt = voice.startedAt + Math.max(elapsed, Math.min(minHold, voice.duration));
-        const param = voice.gain.gain;
-        try {
-          param.cancelScheduledValues(releaseAt);
-          param.setValueAtTime(1, releaseAt);
-        } catch {
-          // ignore scheduling edge cases
-        }
-        if (release <= 0) param.setValueAtTime(0, releaseAt);
-        else param.linearRampToValueAtTime(0, releaseAt + release);
-        const stopAt = Math.min(releaseAt + release, voice.startedAt + voice.duration);
-        window.setTimeout(() => this.finishVoice(voice), Math.max(0, stopAt - now) * 1000 + 60);
-      }
+      // biarkan slice selesai natural; jangan potong di keyup
     }
   }
 
