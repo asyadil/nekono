@@ -103,26 +103,20 @@ async function renderLibrary(): Promise<void> {
 
       <section class="dropzone" id="dropzone">
         <h2>Tambahkan lagu</h2>
-        <p>Tarik berkas audio ke sini, atau pilih dari perangkat. Format yang didukung browser: MP3, WAV, OGG, FLAC, M4A.</p>
+        <p>Impor file MIDI. Akord yang mulai di tick yang sama akan dimainkan bersama.</p>
         <div class="dropzone-actions">
-          <button class="btn btn-primary" id="pick-file">Pilih berkas audio</button>
-          <button class="btn" id="pick-midi">Impor MIDI (akord)</button>
-          <button class="btn" id="pick-midi-melody">Impor MIDI (melodi saja)</button>
-          <button class="btn" id="demo-song">Coba lagu contoh</button>
+          <button class="btn btn-primary" id="pick-midi">Impor MIDI</button>
         </div>
-        <input type="file" id="file-input" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac" class="hidden" />
         <input type="file" id="midi-input" accept=".mid,.midi,audio/midi,audio/x-midi" class="hidden" />
-        <input type="file" id="midi-melody-input" accept=".mid,.midi,audio/midi,audio/x-midi" class="hidden" />
       </section>
 
       <section class="yt-panel">
-        <label class="yt-label" for="yt-url">Atau tempel link YouTube</label>
+        <label class="yt-label" for="ms-url">Atau tempel link MuseScore</label>
         <div class="yt-row">
-          <input id="yt-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://www.youtube.com/watch?v=..." />
-          <button class="btn btn-primary" id="yt-fetch">Ambil dari YouTube</button>
+          <input id="ms-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://musescore.com/..." />
+          <button class="btn btn-primary" id="ms-open">Buka nanoMIDI</button>
         </div>
-        <p class="yt-note">Kalau helper lokal <code>nekono serve</code> berjalan di komputer ini, audio diambil lewat helper itu (bisa memakai akun YouTube yang login di browser). Tanpa helper, audio diambil di browser lewat API internal YouTube + proksi publik cors.dev. Intro/outro non-piano dipotong otomatis dan audio yang bukan piano ditolak. Maksimal 15 menit.</p>
-        <p class="yt-status" id="yt-status"></p>
+        <p class="yt-note">nanoMIDI membutuhkan token Cloudflare, jadi unduh MIDI di sana lalu impor dengan tombol Impor MIDI.</p>
       </section>
 
       <h2 class="section-title"><span>Lagu Anda</span><span>${songs.length} lagu</span></h2>
@@ -135,14 +129,8 @@ async function renderLibrary(): Promise<void> {
       </div>
     </main>`;
 
-  const dropzone = document.getElementById("dropzone")!;
-  const fileInput = document.getElementById("file-input") as HTMLInputElement;
-  document.getElementById("pick-file")!.addEventListener("click", () => fileInput.click());
-  fileInput.addEventListener("change", () => {
-    const file = fileInput.files?.[0];
-    if (file) openPrepareDialog(file);
-    fileInput.value = "";
-  });
+  const dropzone = document.getElementById("dropzone");
+  void dropzone;
   const midiInput = document.getElementById("midi-input") as HTMLInputElement;
   document.getElementById("pick-midi")!.addEventListener("click", () => midiInput.click());
   midiInput.addEventListener("change", () => {
@@ -150,25 +138,18 @@ async function renderLibrary(): Promise<void> {
     if (file) void importMidiFile(file, false);
     midiInput.value = "";
   });
-  const midiMelodyInput = document.getElementById("midi-melody-input") as HTMLInputElement;
-  document.getElementById("pick-midi-melody")!.addEventListener("click", () => midiMelodyInput.click());
-  midiMelodyInput.addEventListener("change", () => {
-    const file = midiMelodyInput.files?.[0];
-    if (file) void importMidiFile(file, true);
-    midiMelodyInput.value = "";
-  });
-  document.getElementById("demo-song")!.addEventListener("click", () => void prepareDemo());
-  setupYouTubeInput();
-  dropzone.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    dropzone.classList.add("drag");
-  });
-  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("drag"));
-  dropzone.addEventListener("drop", (e) => {
-    e.preventDefault();
-    dropzone.classList.remove("drag");
-    const file = e.dataTransfer?.files?.[0];
-    if (file) openPrepareDialog(file);
+  const msOpen = document.getElementById("ms-open")!;
+  msOpen.addEventListener("click", () => {
+    const input = document.getElementById("ms-url") as HTMLInputElement;
+    const url = input.value.trim();
+    if (url) {
+      try {
+        void navigator.clipboard.writeText(url);
+      } catch {
+        // ignore
+      }
+    }
+    window.open("https://nanomidi.net/musescore-downloader", "_blank", "noopener");
   });
 
   document.querySelectorAll<HTMLElement>("[data-action]").forEach((node) => {
@@ -412,6 +393,30 @@ async function prepareDemo(): Promise<void> {
       btn.textContent = "Coba lagu contoh";
     }
   }
+}
+
+function groupMidiNotes(notes: { midi: number; time: number; duration: number; ticks?: number }[]): { duration: number }[] {
+  const hasTicks = notes.some((n) => typeof n.ticks === "number");
+  const sorted = [...notes].sort((a, b) => {
+    if (hasTicks && typeof a.ticks === "number" && typeof b.ticks === "number") {
+      if (a.ticks !== b.ticks) return a.ticks - b.ticks;
+    } else if (a.time !== b.time) {
+      return a.time - b.time;
+    }
+    return a.midi - b.midi;
+  });
+  const groups: { duration: number; ticks?: number; time: number }[] = [];
+  for (const n of sorted) {
+    const last = groups[groups.length - 1];
+    const sameTick = hasTicks && typeof n.ticks === "number" && typeof last?.ticks === "number" && n.ticks === last.ticks;
+    const sameTime = !hasTicks && !!last && Math.abs(n.time - last.time) <= 0.001;
+    if (!last || !(sameTick || sameTime)) {
+      groups.push({ duration: n.duration, ticks: n.ticks, time: n.time });
+    } else {
+      last.duration = Math.max(last.duration, n.duration);
+    }
+  }
+  return groups;
 }
 
 async function importMidiFile(file: File, melodyOnly: boolean = false): Promise<void> {
@@ -808,15 +813,16 @@ async function openPlay(id: string, mode: "slice" | "sampler" = "slice"): Promis
   const record = await getSong(id);
   const song = record.song;
   const midiNotes = song.midiNotes ?? [];
+  const midiGroups = midiNotes.length > 0 ? groupMidiNotes(midiNotes) : [];
   const slices =
     song.slices.length > 0
       ? song.slices
-      : midiNotes.map((n, i) => ({
+      : midiGroups.map((g, i) => ({
           i,
           start: 0,
           end: 1,
           eff_end: 1,
-          kind: (n.duration >= 0.35 ? "long" : "short") as "short" | "long",
+          kind: (g.duration >= 0.35 ? "long" : "short") as "short" | "long",
         }));
   if (slices.length === 0) {
     toast("Lagu ini belum punya slice");
@@ -1082,5 +1088,9 @@ if ("serviceWorker" in navigator) {
     });
   });
 }
+
+void setupYouTubeInput;
+void prepareDemo;
+void openPrepareDialog;
 
 void renderLibrary();

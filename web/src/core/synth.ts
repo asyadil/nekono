@@ -10,6 +10,7 @@ export interface SynthNote {
   freq: number;
   midi: number;
   midis: number[];
+  velocities: number[];
 }
 
 interface SynthVoice {
@@ -93,6 +94,7 @@ export function buildSynthNotes(mono: Float32Array, slices: readonly Slice[], sr
       freq,
       midi,
       midis: [midi],
+      velocities: [1],
     };
   });
 }
@@ -151,7 +153,7 @@ export class SynthEngine {
     this.loadInstrument([...new Set(notes.map((n) => n.midi))]);
   }
 
-  setMidiNotes(notes: { midi: number; time: number; duration: number; ticks?: number }[]): void {
+  setMidiNotes(notes: { midi: number; time: number; duration: number; ticks?: number; velocity?: number }[]): void {
     this.stopAll();
     const hasTicks = notes.some((n) => typeof n.ticks === "number");
     const sorted = [...notes].sort((a, b) => {
@@ -162,7 +164,7 @@ export class SynthEngine {
       }
       return a.midi - b.midi;
     });
-    const groups: { time: number; ticks?: number; midis: number[]; duration: number }[] = [];
+    const groups: { time: number; ticks?: number; midis: number[]; velocities: number[]; duration: number }[] = [];
     for (const n of sorted) {
       const last = groups[groups.length - 1];
       const sameTick =
@@ -172,9 +174,12 @@ export class SynthEngine {
         n.ticks === last.ticks;
       const sameTime = !hasTicks && !!last && Math.abs(n.time - last.time) <= 0.001;
       if (!last || !(sameTick || sameTime)) {
-        groups.push({ time: n.time, ticks: n.ticks, midis: [n.midi], duration: n.duration });
+        groups.push({ time: n.time, ticks: n.ticks, midis: [n.midi], velocities: [n.velocity ?? 0.8], duration: n.duration });
       } else {
-        if (!last.midis.includes(n.midi)) last.midis.push(n.midi);
+        if (!last.midis.includes(n.midi)) {
+          last.midis.push(n.midi);
+          last.velocities.push(n.velocity ?? 0.8);
+        }
         last.duration = Math.max(last.duration, n.duration);
       }
     }
@@ -186,6 +191,7 @@ export class SynthEngine {
         freq: 440 * Math.pow(2, (midi - 69) / 12),
         midi,
         midis: g.midis,
+        velocities: g.velocities,
       };
     });
     this.notes = synthNotes;
@@ -229,13 +235,14 @@ export class SynthEngine {
     const now = this.ctx.currentTime;
     const handles: ReturnType<ReturnType<typeof SplendidGrandPiano>["start"]>[] = [];
     if (this.instrument) {
-      for (const m of note.midis) {
+      note.midis.forEach((m, idx) => {
+        const v = Math.round((note.velocities[idx] ?? 0.8) * 127);
         try {
-          handles.push(this.instrument.start({ note: m, velocity: 96 }));
+          handles.push(this.instrument!.start({ note: m, velocity: Math.max(1, Math.min(127, v)) }));
         } catch {
           // ignore
         }
-      }
+      });
     }
     const voice: SynthVoice = {
       vid,

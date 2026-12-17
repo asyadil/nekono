@@ -5,6 +5,7 @@ export interface ParsedMidiNote {
   time: number;
   duration: number;
   ticks: number;
+  velocity: number;
 }
 
 export interface ParsedMidi {
@@ -21,7 +22,7 @@ export async function parseMidiBlob(blob: Blob, fallbackName: string): Promise<P
     for (const note of track.notes) {
       if (typeof note.midi !== "number") continue;
       if (note.duration <= 0) continue;
-      notes.push({ midi: note.midi, time: Math.max(0, note.time), duration: note.duration, ticks: note.ticks });
+      notes.push({ midi: note.midi, time: Math.max(0, note.time), duration: note.duration, ticks: note.ticks, velocity: note.velocity });
     }
   }
   notes.sort((a, b) => (a.time - b.time) || (a.midi - b.midi));
