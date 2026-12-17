@@ -6,6 +6,7 @@ import { applyEdit, type EditCommand } from "./core/edit";
 import { PlayEngine, playSlicePreview } from "./core/engine";
 import { SynthEngine } from "./core/synth";
 import { buildSlices } from "./core/slicing";
+import { parseMidiBlob } from "./core/midi";
 import type { Song } from "./core/songfile";
 import { deleteSong, getSong, listSongs, makeId, putSong, updateSong, type SongRecord } from "./core/storage";
 import { downloadBlob, encodeWav } from "./core/wav";
@@ -105,9 +106,11 @@ async function renderLibrary(): Promise<void> {
         <p>Tarik berkas audio ke sini, atau pilih dari perangkat. Format yang didukung browser: MP3, WAV, OGG, FLAC, M4A.</p>
         <div class="dropzone-actions">
           <button class="btn btn-primary" id="pick-file">Pilih berkas audio</button>
+          <button class="btn" id="pick-midi">Impor MIDI</button>
           <button class="btn" id="demo-song">Coba lagu contoh</button>
         </div>
         <input type="file" id="file-input" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac" class="hidden" />
+        <input type="file" id="midi-input" accept=".mid,.midi,audio/midi,audio/x-midi" class="hidden" />
       </section>
 
       <section class="yt-panel">
@@ -137,6 +140,13 @@ async function renderLibrary(): Promise<void> {
     const file = fileInput.files?.[0];
     if (file) openPrepareDialog(file);
     fileInput.value = "";
+  });
+  const midiInput = document.getElementById("midi-input") as HTMLInputElement;
+  document.getElementById("pick-midi")!.addEventListener("click", () => midiInput.click());
+  midiInput.addEventListener("change", () => {
+    const file = midiInput.files?.[0];
+    if (file) void importMidiFile(file);
+    midiInput.value = "";
   });
   document.getElementById("demo-song")!.addEventListener("click", () => void prepareDemo());
   setupYouTubeInput();
@@ -395,6 +405,36 @@ async function prepareDemo(): Promise<void> {
   }
 }
 
+async function importMidiFile(file: File): Promise<void> {
+  try {
+    const parsed = await parseMidiBlob(file, sanitizeName(file.name));
+    if (parsed.notes.length === 0) throw new Error("MIDI tidak berisi nada");
+    const sr = DEFAULTS_PREPARE.sr;
+    const n = Math.max(1, Math.ceil(parsed.duration * sr));
+    const left = new Float32Array(n);
+    const right = new Float32Array(n);
+    const song: Song = {
+      version: 3,
+      sr,
+      meta: {
+        source: `MIDI: ${file.name}`,
+        created: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+        params: pickSliceParams(DEFAULTS_PREPARE),
+      },
+      candidates: [],
+      slices: [],
+      midiNotes: parsed.notes,
+    };
+    const id = makeId();
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    await putSong({ id, name: sanitizeName(file.name), created: now, song, left, right });
+    toast(`MIDI diimpor: ${parsed.notes.length} nada`);
+    await openEditor(id);
+  } catch (err) {
+    toast(err instanceof Error ? err.message : "Gagal mengimpor MIDI");
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Editor
 // ---------------------------------------------------------------------------
@@ -424,7 +464,7 @@ function renderEditor(): void {
   const record = currentRecord;
   const song = record.song;
   const sr = song.sr;
-  const selected = song.slices[Math.min(selectedSlice, song.slices.length - 1)];
+  const selected = song.slices.length ? song.slices[Math.min(selectedSlice, song.slices.length - 1)] : undefined;
   app.innerHTML = `
     ${topbar()}
     <main class="content">
@@ -435,8 +475,12 @@ function renderEditor(): void {
           <p>${song.slices.length} slice · ${fmtTime(record.left.length / sr)} · ${sr} Hz</p>
         </div>
         <div class="editor-bar" style="margin:0">
-          <button class="btn btn-primary" id="play-now">Mainkan dengan keyboard</button>
-          <button class="btn" id="play-sampler" title="Prototipe: ekor nada alami dan nada bisa ditahan">Coba sampler baru</button>
+          ${
+            (currentRecord?.song.midiNotes?.length ?? 0) > 0
+              ? `<button class="btn btn-primary" id="play-sampler" title="Mainkan nada MIDI dengan piano">Mainkan MIDI</button>`
+              : `<button class="btn btn-primary" id="play-now">Mainkan dengan keyboard</button>
+                 <button class="btn" id="play-sampler" title="Prototipe: ekor nada alami dan nada bisa ditahan">Coba sampler baru</button>`
+          }
         </div>
       </div>
 
@@ -515,18 +559,25 @@ function renderEditor(): void {
     stopPreview();
     void renderLibrary();
   });
-  document.getElementById("play-now")!.addEventListener("click", () => {
-    stopPreview();
-    if (currentRecord) void openPlay(currentRecord.id);
-  });
-  document.getElementById("play-sampler")!.addEventListener("click", () => {
-    stopPreview();
-    if (currentRecord) void openPlay(currentRecord.id, "sampler");
-  });
+  const playNow = document.getElementById("play-now");
+  if (playNow) {
+    playNow.addEventListener("click", () => {
+      stopPreview();
+      if (currentRecord) void openPlay(currentRecord.id);
+    });
+  }
+  const playSampler = document.getElementById("play-sampler");
+  if (playSampler) {
+    playSampler.addEventListener("click", () => {
+      stopPreview();
+      if (currentRecord) void openPlay(currentRecord.id, "sampler");
+    });
+  }
 
   const canvas = document.getElementById("wave") as HTMLCanvasElement;
   drawWave(canvas, record);
   canvas.addEventListener("click", (e) => {
+    if (record.song.slices.length === 0) return;
     const rect = canvas.getBoundingClientRect();
     const x = (e.clientX - rect.left) / rect.width;
     const t = x * record.left.length;
@@ -726,7 +777,17 @@ async function openPlay(id: string, mode: "slice" | "sampler" = "slice"): Promis
   stopPreview();
   const record = await getSong(id);
   const song = record.song;
-  const slices = song.slices;
+  const midiNotes = song.midiNotes ?? [];
+  const slices =
+    song.slices.length > 0
+      ? song.slices
+      : midiNotes.map((n, i) => ({
+          i,
+          start: 0,
+          end: 1,
+          eff_end: 1,
+          kind: (n.duration >= 0.35 ? "long" : "short") as "short" | "long",
+        }));
   if (slices.length === 0) {
     toast("Lagu ini belum punya slice");
     return;
@@ -837,7 +898,11 @@ async function openPlay(id: string, mode: "slice" | "sampler" = "slice"): Promis
   let engine: PlayEngine | SynthEngine;
   if (mode === "sampler") {
     const synth = new SynthEngine(ctx, { ...DEFAULTS_PLAY, ...settings.play }, callbacks);
-    synth.setSource(mergeToMono(record.left, record.right), slices, song.sr);
+    if (midiNotes.length > 0) {
+      synth.setMidiNotes(midiNotes);
+    } else {
+      synth.setSource(mergeToMono(record.left, record.right), slices, song.sr);
+    }
     hintEl.textContent = "Memuat suara piano…";
     await synth.ready;
     engine = synth;
