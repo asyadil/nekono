@@ -7,6 +7,7 @@ export interface MidiNote {
   midi: number;
   time: number;
   duration: number;
+  ticks?: number;
 }
 
 export interface Song {

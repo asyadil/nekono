@@ -419,11 +419,22 @@ async function importMidiFile(file: File, melodyOnly: boolean = false): Promise<
     const parsed = await parseMidiBlob(file, sanitizeName(file.name));
     let notes = parsed.notes;
     if (melodyOnly) {
-      const groups: { time: number; notes: typeof notes }[] = [];
-      for (const n of [...notes].sort((a, b) => a.time - b.time)) {
+      const hasTicks = notes.some((n) => typeof n.ticks === "number");
+      const sorted = [...notes].sort((a, b) =>
+        hasTicks && typeof a.ticks === "number" && typeof b.ticks === "number"
+          ? a.ticks - b.ticks || a.midi - b.midi
+          : a.time - b.time || a.midi - b.midi
+      );
+      const groups: { key: number; notes: typeof notes }[] = [];
+      for (const n of sorted) {
+        const key = hasTicks && typeof n.ticks === "number" ? n.ticks : Math.round(n.time * 1000);
         const last = groups[groups.length - 1];
-        if (!last || n.time - last.time > 0.06) groups.push({ time: n.time, notes: [n] });
-        else last.notes.push(n);
+        const lastKey = last ? last.key : null;
+        if (lastKey === null || key !== lastKey) {
+          groups.push({ key, notes: [n] });
+        } else {
+          last!.notes.push(n);
+        }
       }
       notes = groups.map((g) => g.notes.reduce((best, n) => (n.midi > best.midi ? n : best), g.notes[0]));
     }

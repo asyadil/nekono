@@ -151,14 +151,28 @@ export class SynthEngine {
     this.loadInstrument([...new Set(notes.map((n) => n.midi))]);
   }
 
-  setMidiNotes(notes: { midi: number; time: number; duration: number }[]): void {
+  setMidiNotes(notes: { midi: number; time: number; duration: number; ticks?: number }[]): void {
     this.stopAll();
-    const sorted = [...notes].sort((a, b) => a.time - b.time || a.midi - b.midi);
-    const groups: { time: number; midis: number[]; duration: number }[] = [];
+    const hasTicks = notes.some((n) => typeof n.ticks === "number");
+    const sorted = [...notes].sort((a, b) => {
+      if (hasTicks && typeof a.ticks === "number" && typeof b.ticks === "number") {
+        if (a.ticks !== b.ticks) return a.ticks - b.ticks;
+      } else if (a.time !== b.time) {
+        return a.time - b.time;
+      }
+      return a.midi - b.midi;
+    });
+    const groups: { time: number; ticks?: number; midis: number[]; duration: number }[] = [];
     for (const n of sorted) {
       const last = groups[groups.length - 1];
-      if (!last || n.time - last.time > 0.06) {
-        groups.push({ time: n.time, midis: [n.midi], duration: n.duration });
+      const sameTick =
+        hasTicks &&
+        typeof n.ticks === "number" &&
+        typeof last?.ticks === "number" &&
+        n.ticks === last.ticks;
+      const sameTime = !hasTicks && !!last && Math.abs(n.time - last.time) <= 0.001;
+      if (!last || !(sameTick || sameTime)) {
+        groups.push({ time: n.time, ticks: n.ticks, midis: [n.midi], duration: n.duration });
       } else {
         if (!last.midis.includes(n.midi)) last.midis.push(n.midi);
         last.duration = Math.max(last.duration, n.duration);
