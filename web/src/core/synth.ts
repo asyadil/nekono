@@ -29,8 +29,8 @@ function detectPitch(mono: Float32Array, start: number, end: number, sr: number)
   const len = end - start;
   if (len < 256) return 0;
   const N = Math.min(len, Math.floor(sr * 0.12));
-  const minLag = Math.max(1, Math.floor(sr / 1000));
-  const maxLag = Math.min(N - 1, Math.floor(sr / 60));
+  const minLag = Math.max(1, Math.floor(sr / 4200));
+  const maxLag = Math.min(N - 1, Math.floor(sr / 27.5));
   let e0 = 0;
   for (let i = 0; i < N; i++) e0 += mono[start + i] * mono[start + i];
   if (e0 <= 1e-8) return 0;
@@ -178,7 +178,7 @@ export class SynthEngine {
     gain.gain.linearRampToValueAtTime(1, now + 0.012);
     const oscillators: OscillatorNode[] = [];
     for (let p=0; p < PARTIALS.length; p++) {
-      const f = note.freq * PARTIALS[p];
+      const f = note.freq * PARTIALS[p] * (1 + 0.0007 * PARTIALS[p] * PARTIALS[p]);
       if (f > this.ctx.sampleRate / 2.2) continue;
       const osc = this.ctx.createOscillator();
       osc.type = "sine";
