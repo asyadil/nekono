@@ -4,7 +4,7 @@ import { DEFAULTS_PLAY, DEFAULTS_PREPARE, loadSettings, pickSliceParams, type Pr
 import { makeDemoAudio } from "./core/demo";
 import { applyEdit, type EditCommand } from "./core/edit";
 import { PlayEngine, playSlicePreview } from "./core/engine";
-import { buildSamplerNotes, SamplerEngine } from "./core/sampler";
+import { SynthEngine } from "./core/synth";
 import { buildSlices } from "./core/slicing";
 import type { Song } from "./core/songfile";
 import { deleteSong, getSong, listSongs, makeId, putSong, updateSong, type SongRecord } from "./core/storage";
@@ -689,7 +689,7 @@ function togglePreview(): void {
     previewPlaying = false;
     previewHandle = null;
     const b = document.getElementById("btn-preview");
-    if (b) b.textContent = "Putar pratinjau";
+    if (b) btn.textContent = "Putar pratinjau";
   });
 }
 
@@ -834,12 +834,11 @@ async function openPlay(id: string, mode: "slice" | "sampler" = "slice"): Promis
     onReleaseKey: (keyLabel: string) => flashKey(keyLabel, false),
   };
 
-  let engine: PlayEngine | SamplerEngine;
+  let engine: PlayEngine | SynthEngine;
   if (mode === "sampler") {
-    const sampler = new SamplerEngine(ctx, { ...DEFAULTS_PLAY, ...settings.play }, callbacks);
-    const notes = buildSamplerNotes(mergeToMono(record.left, record.right), slices, song.sr);
-    sampler.setAudio(record.left, record.right, song.sr, notes);
-    engine = sampler;
+    const synth = new SynthEngine(ctx, { ...DEFAULTS_PLAY, ...settings.play }, callbacks);
+    synth.setSource(mergeToMono(record.left, record.right), slices, song.sr);
+    engine = synth;
   } else {
     const sliceEngine = new PlayEngine(ctx, { ...DEFAULTS_PLAY, ...settings.play }, callbacks);
     const buffers: AudioBuffer[] = slices.map((sl) => {
