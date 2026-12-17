@@ -106,11 +106,13 @@ async function renderLibrary(): Promise<void> {
         <p>Tarik berkas audio ke sini, atau pilih dari perangkat. Format yang didukung browser: MP3, WAV, OGG, FLAC, M4A.</p>
         <div class="dropzone-actions">
           <button class="btn btn-primary" id="pick-file">Pilih berkas audio</button>
-          <button class="btn" id="pick-midi">Impor MIDI</button>
+          <button class="btn" id="pick-midi">Impor MIDI (akord)</button>
+          <button class="btn" id="pick-midi-melody">Impor MIDI (melodi saja)</button>
           <button class="btn" id="demo-song">Coba lagu contoh</button>
         </div>
         <input type="file" id="file-input" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac" class="hidden" />
         <input type="file" id="midi-input" accept=".mid,.midi,audio/midi,audio/x-midi" class="hidden" />
+        <input type="file" id="midi-melody-input" accept=".mid,.midi,audio/midi,audio/x-midi" class="hidden" />
       </section>
 
       <section class="yt-panel">
@@ -145,8 +147,15 @@ async function renderLibrary(): Promise<void> {
   document.getElementById("pick-midi")!.addEventListener("click", () => midiInput.click());
   midiInput.addEventListener("change", () => {
     const file = midiInput.files?.[0];
-    if (file) void importMidiFile(file);
+    if (file) void importMidiFile(file, false);
     midiInput.value = "";
+  });
+  const midiMelodyInput = document.getElementById("midi-melody-input") as HTMLInputElement;
+  document.getElementById("pick-midi-melody")!.addEventListener("click", () => midiMelodyInput.click());
+  midiMelodyInput.addEventListener("change", () => {
+    const file = midiMelodyInput.files?.[0];
+    if (file) void importMidiFile(file, true);
+    midiMelodyInput.value = "";
   });
   document.getElementById("demo-song")!.addEventListener("click", () => void prepareDemo());
   setupYouTubeInput();
@@ -405,10 +414,20 @@ async function prepareDemo(): Promise<void> {
   }
 }
 
-async function importMidiFile(file: File): Promise<void> {
+async function importMidiFile(file: File, melodyOnly: boolean = false): Promise<void> {
   try {
     const parsed = await parseMidiBlob(file, sanitizeName(file.name));
-    if (parsed.notes.length === 0) throw new Error("MIDI tidak berisi nada");
+    let notes = parsed.notes;
+    if (melodyOnly) {
+      const groups: { time: number; notes: typeof notes }[] = [];
+      for (const n of [...notes].sort((a, b) => a.time - b.time)) {
+        const last = groups[groups.length - 1];
+        if (!last || n.time - last.time > 0.06) groups.push({ time: n.time, notes: [n] });
+        else last.notes.push(n);
+      }
+      notes = groups.map((g) => g.notes.reduce((best, n) => (n.midi > best.midi ? n : best), g.notes[0]));
+    }
+    if (notes.length === 0) throw new Error("MIDI tidak berisi nada");
     const sr = DEFAULTS_PREPARE.sr;
     const n = Math.max(1, Math.ceil(parsed.duration * sr));
     const left = new Float32Array(n);
@@ -423,12 +442,12 @@ async function importMidiFile(file: File): Promise<void> {
       },
       candidates: [],
       slices: [],
-      midiNotes: parsed.notes,
+      midiNotes: notes,
     };
     const id = makeId();
     const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
     await putSong({ id, name: sanitizeName(file.name), created: now, song, left, right });
-    toast(`MIDI diimpor: ${parsed.notes.length} nada`);
+    toast(`MIDI diimpor: ${notes.length} nada`);
     await openEditor(id);
   } catch (err) {
     toast(err instanceof Error ? err.message : "Gagal mengimpor MIDI");

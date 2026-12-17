@@ -9,6 +9,7 @@ export interface SynthNote {
   kind: "short" | "long";
   freq: number;
   midi: number;
+  midis: number[];
 }
 
 interface SynthVoice {
@@ -16,8 +17,9 @@ interface SynthVoice {
   index: number;
   kind: "short" | "long";
   midi: number;
+  midis: number[];
   owners: Set<string>;
-  handle: ReturnType<ReturnType<typeof SplendidGrandPiano>["start"]> | null;
+  handles: ReturnType<ReturnType<typeof SplendidGrandPiano>["start"]>[];
   startedAt: number;
   released: boolean;
   forced: boolean;
@@ -90,6 +92,7 @@ export function buildSynthNotes(mono: Float32Array, slices: readonly Slice[], sr
       kind: sl.kind,
       freq,
       midi,
+      midis: [midi],
     };
   });
 }
@@ -148,16 +151,31 @@ export class SynthEngine {
     this.loadInstrument([...new Set(notes.map((n) => n.midi))]);
   }
 
-  setMidiNotes(notes: { midi: number; duration: number }[]): void {
+  setMidiNotes(notes: { midi: number; time: number; duration: number }[]): void {
     this.stopAll();
-    const synthNotes = notes.map((n, i) => ({
-      index: i,
-      kind: (n.duration >= 0.35 ? "long" : "short") as "short" | "long",
-      freq: 440 * Math.pow(2, (n.midi - 69) / 12),
-      midi: n.midi,
-    }));
+    const sorted = [...notes].sort((a, b) => a.time - b.time || a.midi - b.midi);
+    const groups: { time: number; midis: number[]; duration: number }[] = [];
+    for (const n of sorted) {
+      const last = groups[groups.length - 1];
+      if (!last || n.time - last.time > 0.06) {
+        groups.push({ time: n.time, midis: [n.midi], duration: n.duration });
+      } else {
+        if (!last.midis.includes(n.midi)) last.midis.push(n.midi);
+        last.duration = Math.max(last.duration, n.duration);
+      }
+    }
+    const synthNotes = groups.map((g, i) => {
+      const midi = Math.max(...g.midis);
+      return {
+        index: i,
+        kind: (g.duration >= 0.35 ? "long" : "short") as "short" | "long",
+        freq: 440 * Math.pow(2, (midi - 69) / 12),
+        midi,
+        midis: g.midis,
+      };
+    });
     this.notes = synthNotes;
-    this.loadInstrument([...new Set(synthNotes.map((n) => n.midi))]);
+    this.loadInstrument([...new Set(synthNotes.flatMap((n) => n.midis))]);
   }
 
   get sliceCount(): number {
@@ -195,12 +213,14 @@ export class SynthEngine {
     const note = this.notes[index];
     if (!note) return;
     const now = this.ctx.currentTime;
-    let handle: ReturnType<ReturnType<typeof SplendidGrandPiano>["start"]> | null = null;
+    const handles: ReturnType<ReturnType<typeof SplendidGrandPiano>["start"]>[] = [];
     if (this.instrument) {
-      try {
-        handle = this.instrument.start({ note: note.midi, velocity: 96 });
-      } catch {
-        handle = null;
+      for (const m of note.midis) {
+        try {
+          handles.push(this.instrument.start({ note: m, velocity: 96 }));
+        } catch {
+          // ignore
+        }
       }
     }
     const voice: SynthVoice = {
@@ -208,8 +228,9 @@ export class SynthEngine {
       index,
       kind: note.kind,
       midi: note.midi,
+      midis: note.midis,
       owners: new Set([key]),
-      handle,
+      handles,
       startedAt: now,
       released: false,
       forced: false,
@@ -237,12 +258,12 @@ export class SynthEngine {
     const stopAt = elapsed >= minHold ? at : voice.startedAt + minHold;
     voice.released = true;
     voice.forced = true;
-    if (voice.handle) {
+    for (const h of voice.handles) {
       try {
-        voice.handle.stop(Math.max(this.ctx.currentTime, stopAt));
+        h.stop(Math.max(this.ctx.currentTime, stopAt));
       } catch {
         try {
-          voice.handle.stop();
+          h.stop();
         } catch {
           // ignore
         }
@@ -268,9 +289,9 @@ export class SynthEngine {
 
   stopAll(): void {
     for (const voice of [...this.voices]) {
-      if (voice.handle) {
+      for (const h of voice.handles) {
         try {
-          voice.handle.stop();
+          h.stop();
         } catch {
           // ignore
         }
