@@ -689,7 +689,7 @@ function togglePreview(): void {
     previewPlaying = false;
     previewHandle = null;
     const b = document.getElementById("btn-preview");
-    if (b) btn.textContent = "Putar pratinjau";
+    if (b) b.textContent = "Putar pratinjau";
   });
 }
 
