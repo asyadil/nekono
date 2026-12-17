@@ -31,7 +31,6 @@ function detectPitch(mono: Float32Array, start: number, end: number, sr: number)
   const N = Math.min(len, Math.floor(sr * 0.12));
   const minLag = Math.max(1, Math.floor(sr / 1000));
   const maxLag = Math.min(N - 1, Math.floor(sr / 60));
-  // energy of the reference window
   let e0 = 0;
   for (let i = 0; i < N; i++) e0 += mono[start + i] * mono[start + i];
   if (e0 <= 1e-8) return 0;
@@ -52,7 +51,6 @@ function detectPitch(mono: Float32Array, start: number, end: number, sr: number)
     }
   }
   if (bestLag < 0 || bestCorr < 0.55) return 0;
-  // parabolic interpolation around the peak
   const c0 = bestCorr;
   let cPrev = 0;
   let cNext = 0;
@@ -91,7 +89,7 @@ export function buildSynthNotes(mono: Float32Array, slices: readonly Slice[], sr
   return slices.map((sl) => {
     const start = Math.max(0, Math.min(mono.length - 1, sl.start));
     const end = Math.max(start + 1, Math.min(mono.length, sl.eff_end));
-      const raw = detectPitch(mono, start, end, sr);
+    const raw = detectPitch(mono, start, end, sr);
     const freq = snapToSemitone(raw > 0 ? raw : 0);
     return {
       index: sl.i,
@@ -162,7 +160,7 @@ export class SynthEngine {
       if (this.params.loop) this.pointer = 0;
       else return;
     }
-    const index = this.pointer[
+    const index = this.pointer++;
     this.lastTrigger = now;
     this.currentVid++;
     this.startVoice(this.currentVid, index, key);
@@ -290,7 +288,7 @@ export class SynthEngine {
     const active = this.voices.filter((v) => !v.done && !v.forced);
     const limit = Math.max(1, this.params.max_voices);
     if (active.length < limit) return;
-    active.sort((a, b) => a.sex - b.seq);
+    active.sort((a, b) => a.seq - b.seq);
     const removeCount = active.length - limit + 1;
     for (const voice of active.slice(0, removeCount)) {
       this.fadeOut(voice, this.params.xfade_ms / 1000);
